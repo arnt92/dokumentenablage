@@ -343,3 +343,30 @@ test("Kontosperre: fremdes Konto wird abgewiesen, eigenes Konto darf", T, async 
   assert.equal(await b.page.getByText("Kein Zugriff").count(), 0);
   await b.context.close();
 });
+
+test("Neu aufnehmen: im Zuschnitt und für eine einzelne Seite", T, async () => {
+  const drive = sampleDrive();
+  const { context, page, state } = await start({ drive });
+  await setupAndLogin(page);
+  const img1 = await letterImage(page, LETTER, { photo: true });
+  const img2 = await letterImage(page, LETTER, { photo: false });
+  await page.locator("input[data-cam]").first().setInputFiles(jpg("a.jpg", img1));
+  await page.getByRole("button", { name: "Übernehmen" }).waitFor();
+  const src1 = await page.locator(".cropwrap img").first().getAttribute("src");
+  // Foto gefällt nicht: neu aufnehmen
+  await page.locator("input[data-retake]").setInputFiles(jpg("b.jpg", img2));
+  await page.waitForFunction(old => { const i = document.querySelector(".cropwrap img"); return i && i.getAttribute("src") !== old; }, src1);
+  await page.getByRole("button", { name: "Übernehmen" }).click();
+  // Seite 1 im Dokument ersetzen
+  await page.locator(".list .item").first().click();
+  await page.getByRole("heading", { name: "Dokument 1" }).waitFor();
+  assert.equal(await page.locator(".pgcell").count(), 1);
+  const before = await page.locator(".pgcell img").first().getAttribute("src");
+  await page.locator("input[data-repage='0']").setInputFiles(jpg("c.jpg", img1));
+  await page.getByRole("button", { name: "Übernehmen" }).click();
+  await page.getByRole("heading", { name: "Dokument 1" }).waitFor();
+  assert.equal(await page.locator(".pgcell").count(), 1, "Seite ersetzt, nicht angehängt");
+  assert.notEqual(await page.locator(".pgcell img").first().getAttribute("src"), before);
+  assert.deepEqual(state.errors, []);
+  await context.close();
+});

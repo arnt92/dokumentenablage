@@ -27,13 +27,13 @@ async function startCrop(canvas, det, extra) {
   if (S.crop) URL.revokeObjectURL(S.crop.url);
   S.crop = { canvas, url: URL.createObjectURL(blob), quad: det.quad, w: canvas.width, h: canvas.height, status: det.method, diag: `Erkennung: ${det.method} (${det.info})`, ...extra };
 }
-export async function takePhoto(file, target, back) {
+export async function takePhoto(file, target, back, replace = null) {
   go("busy", "Foto wird ausgewertet …");
   try {
     const c = scaled(await loadImg(file), MAX_EDGE);
     S.busyText = "Dokument wird gesucht …"; render(); await sleep(30);
     const det = detectQuad(c);
-    await startCrop(c, det, { target, back });
+    await startCrop(c, det, { target, back, replace });
     if (det.method === "Rand") assist(S.crop);
     go("crop");
   } catch { toast("Das Foto konnte nicht gelesen werden."); go(back); }
@@ -58,10 +58,19 @@ export async function applyCrop(whole) {
     const p = await page(out);
     let d = S.docs.find(x => x.id === C.target);
     if (!d) { d = newDoc({ kind: "scan", pages: [], origName: C.origName || "" }); S.docs.push(d); }
-    d.pages.push(p); invalidate(d); persist(d);
+    if (C.replace != null && d.pages[C.replace]) { const [old] = d.pages.splice(C.replace, 1, p); try { URL.revokeObjectURL(old.url); } catch {} }
+    else d.pages.push(p);
+    invalidate(d); persist(d);
     S.di = S.docs.indexOf(d);
   } catch { toast("Das Foto konnte nicht verarbeitet werden."); }
   closeCrop(C);
+}
+/* Foto gefällt nicht: aktuelles verwerfen und direkt neu aufnehmen (gleiches Ziel, gleiche Seite) */
+export function retake(file) {
+  const C = S.crop; if (!C) return takePhoto(file, null, "home");
+  if (C.ctl) C.ctl.abort();
+  URL.revokeObjectURL(C.url); S.crop = null;
+  return takePhoto(file, C.target, C.back, C.replace);
 }
 export function closeCrop(C = S.crop) {
   if (!C) return;

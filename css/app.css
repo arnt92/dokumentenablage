@@ -173,3 +173,8 @@ textarea.field{width:100%;min-height:84px;border-radius:16px;border:0;background
 .dupcard p{overflow-wrap:anywhere}.dupcard b{color:var(--text)}
 .dupthumb{display:grid;place-items:center;flex:none}.dupthumb img{max-height:18vh;max-width:100%;border-radius:10px;box-shadow:0 0 0 1px var(--line)}
 .dupcard a.link{text-align:center;color:var(--accent)}
+
+/* Neu aufnehmen */
+.pgcell{display:flex;flex-direction:column;gap:6px}
+.pgnew{display:flex;align-items:center;justify-content:center;gap:5px;min-height:36px;border-radius:10px;background:var(--surface);box-shadow:0 0 0 1px var(--line);font-size:14px;cursor:pointer}
+
