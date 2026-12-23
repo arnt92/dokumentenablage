@@ -25,7 +25,7 @@ export function enhance(c) {
 /* ---------- Zuschnitt: Randerkennung (js/quad.js), Perspektive ---------- */
 export { polyArea };
 function insetQuad(W, H) { const m = 0.04 * Math.min(W, H); return [[m, m], [W - m, m], [W - m, H - m], [m, H - m]]; }
-export const CONF_SICHER = 0.7, CONF_MIN = 0.25;
+export const CONF_SICHER = 0.7, CONF_MIN = 0.35;   // darunter lieber „Kein Rand erkannt“ als ein falscher Rahmen
 /* Analysebild (lange Seite ANALYSIS) in höchstens zwei Halbierungsschritten, damit nichts flimmert (Safari skaliert sonst grob) */
 function analysisPixels(c, size = ANALYSIS) {
   const k = Math.min(1, size / Math.max(c.width, c.height)), w = Math.max(8, Math.round(c.width * k)), h = Math.max(8, Math.round(c.height * k));

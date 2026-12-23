@@ -20,9 +20,12 @@ const BG = {
   weiss: (x, y, r) => [212, 212, 214].map(v => v * (0.98 + 0.04 * r)),
   stoff: (x, y, r) => ((Math.floor(x / 14) + Math.floor(y / 14)) % 2 ? [180, 50, 60] : [228, 222, 212]).map(v => v * (0.9 + 0.1 * r)),
   // heller Steppstoff mit Waffelmuster (wie das Problemfoto vom iPhone), Papier leicht bläulich
+  // weißer Tisch / weißes Laken: Untergrund fast so hell wie das Papier (oder heller), Kante nur als Hauch
+  weissglatt: (x, y, r) => [241, 241, 243].map(v => v * (0.99 + 0.02 * r)),
+  laken: (x, y, r) => [250, 250, 251].map(v => v * (0.985 + 0.015 * r - 0.03 * Math.abs(Math.sin(x / 40 + y / 90)) ** 8)),
   matratze: (x, y, r) => { const c = (x % 6 < 3.5) && ((y + (Math.floor(x / 6) % 2) * 3) % 6 < 3.5); const v = 190 * (0.8 + (c ? 0.17 : 0) + 0.1 * r); return [v, v, v * 0.98]; },
 };
-function photo({ w = 640, h = 480, bg, quad, paper = [246, 246, 242], light = 0.25, finger = false, seed = 1 }) {
+function photo({ w = 640, h = 480, bg, quad, paper = [246, 246, 242], light = 0.25, finger = false, shadow = 0, seed = 1 }) {
   const R = rng(seed), px = new Uint8ClampedArray(w * h * 4), inv = homography(quad);
   const ink = (u, v) => {
     if (u < 0.08 || u > 0.92 || v < 0.06 || v > 0.94) return false;
@@ -36,7 +39,11 @@ function photo({ w = 640, h = 480, bg, quad, paper = [246, 246, 242], light = 0.
       const [u, v] = inv(x + ox, y + oy);
       if (u >= 0 && u <= 1 && v >= 0 && v <= 1) { cover++; if (ink(u, v)) dark++; }
     }
-    const r = R(), b = BG[bg](x, y, r), f = cover / 4, t = dark / 4;
+    const r = R(), f = cover / 4, t = dark / 4;
+    let b = BG[bg](x, y, r);
+    if (shadow && !cover) {   // feiner Schatten nur an der rechten Blattkante
+      const [u, v] = inv(x + 0.5, y + 0.5); if (u > 1 && u < 1.015 && v > 0 && v < 1) b = b.map(c => c * (1 - shadow));
+    }
     const p = paper.map(v => v * (1 - 0.82 * t / (f || 1)));
     let c = b.map((v, i) => v * (1 - f) + p[i] * f);
     const L = 1 + light * ((x / w - 0.5) * 0.8 + (y / h - 0.5) * 0.6);
@@ -52,7 +59,7 @@ function check(name, opts, expect = opts.quad) {
     assert.ok(r.quad, "kein Viereck: " + r.info);
     const diag = Math.hypot(img.w, img.h), err = Math.max(...expect.map((p, i) => Math.hypot(p[0] - r.quad[i][0], p[1] - r.quad[i][1]))) / diag;
     assert.ok(err <= 0.02, `Ecken ${(err * 100).toFixed(1)} % daneben (${r.info}): ${JSON.stringify(r.quad.map(p => p.map(Math.round)))}`);
-    assert.ok(r.conf >= 0.25, "zu unsicher: " + r.info);
+    assert.ok(r.conf >= 0.35, "zu unsicher: " + r.info);
     assert.ok(ms < 3000, "zu langsam: " + Math.round(ms) + " ms");
   });
 }
@@ -64,14 +71,17 @@ check("hellgrauer Tisch mit Lichtverlauf", { bg: "hellgrau", quad: tilt, light: 
 check("weißer Tisch, wenig Kontrast", { bg: "weiss", quad: [[170, 50], [430, 62], [445, 430], [160, 425]], seed: 4 });
 check("kariertes Tuch", { bg: "stoff", quad: [[160, 80], [470, 60], [480, 420], [180, 445]], seed: 5 });
 check("heller Steppstoff, bläuliches Papier (iPhone-Problemfoto)", { bg: "matratze", quad: [[200, 30], [460, 26], [462, 455], [205, 452]], paper: [226, 230, 246], light: 0.3, seed: 6 });
+// Weiß auf Weiß: Papier 247, Tisch 241 bzw. Laken heller als das Papier, Kante nur als Schatten oder Farbton
+check("weißes Blatt auf weißem Tisch, Schatten nur rechts", { bg: "weissglatt", quad: [[150, 40], [470, 52], [480, 450], [140, 440]], paper: [248, 247, 243], light: 0.1, shadow: 0.06, seed: 10 });
+check("bläuliches Blatt auf hellerem weißem Laken", { bg: "laken", quad: [[140, 30], [480, 36], [490, 452], [130, 446]], paper: [238, 241, 250], light: 0.1, shadow: 0.04, seed: 11 });
 // Blatt unten abgeschnitten: der Bildrand wird zur Seite
 check("Blatt unten abgeschnitten", { bg: "holz", quad: [[190, 60], [450, 70], [462, 560], [178, 552]], seed: 7 },
   [[190, 60], [450, 70], [450 + (462 - 450) * (480 - 70) / (560 - 70), 480], [190 - (190 - 178) * (480 - 60) / (552 - 60), 480]]);
 
-test("ohne Dokument: kein sicherer Rahmen", () => {
-  for (const bg of ["holz", "matratze"]) {
+test("ohne Dokument: kein Rahmen (lieber „Kein Rand erkannt“ als ein falscher)", () => {
+  for (const bg of ["holz", "matratze", "weissglatt", "laken"]) {
     const img = photo({ bg, quad: [[-10, -10], [-9, -10], [-9, -9], [-10, -9]], seed: 8 }), r = findQuad(img.px, img.w, img.h);
-    assert.ok(!r.quad || r.conf < 0.25, bg + ": " + r.info);
+    assert.ok(!r.quad || r.conf < 0.35, bg + ": " + r.info);
   }
 });
 

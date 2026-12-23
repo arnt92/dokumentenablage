@@ -255,7 +255,7 @@ function floodCandidates(A) {
 function borderCandidates(A) {
   const { w, h, mag } = A, n = w * h, out = [], st = new Int32Array(n);
   const ro = Math.max(2, Math.round(Math.max(w, h) / 160));
-  for (const te of [1.4, 2.4, 4]) {
+  for (const te of [0.7, 1.4, 2.4, 4]) {
     const flat = new Uint8Array(n); for (let i = 0; i < n; i++) flat[i] = mag[i] < te ? 1 : 0;
     const bg = new Uint8Array(n); let sp = 0;
     const push = i => { if (flat[i] && !bg[i]) { bg[i] = 1; st[sp++] = i; } };
@@ -277,6 +277,55 @@ function borderCandidates(A) {
   return out;
 }
 
+/* ---------- Kandidaten von außen nach innen (helles Blatt auf hellem Grund) ----------
+   Auf glattem, hellem Untergrund ist die Blattkante oft nur ein feiner Schatten. Von jedem Bildrand aus
+   wird pro Zeile/Spalte die erste Kante gesucht, die sich vom Rauschen des Untergrunds abhebt; durch diese
+   Treffer wird je Seite eine Gerade gelegt (RANSAC), die über die ganze Seitenlänge getragen sein muss. */
+function scanCandidates(A) {
+  const { w, h, mag } = A, out = [];
+  const strip = []; const sw = Math.max(3, Math.round(0.03 * Math.min(w, h)));
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (x < sw || y < sw || x >= w - sw || y >= h - sw) strip.push(mag[y * w + x]);
+  strip.sort((a, b) => a - b);
+  const q50 = strip[strip.length >> 1], q90 = strip[Math.floor(strip.length * 0.9)];
+  let seed = 12345; const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+  const border = [{ p: [0, 0], d: [1, 0] }, { p: [w - 1, 0], d: [0, 1] }, { p: [0, h - 1], d: [1, 0] }, { p: [0, 0], d: [0, 1] }];
+  for (const thr of [Math.max(0.5, 1.6 * q90, 3 * q50), Math.max(0.8, 2.5 * q90, 5 * q50)]) {
+    const opts = [];
+    for (let k = 0; k < 4; k++) {   // 0 oben, 1 rechts, 2 unten, 3 links
+      const horiz = k === 0 || k === 2, L = horiz ? w : h, D = horiz ? h : w, pts = [];
+      for (let u = Math.round(0.04 * L); u < 0.96 * L; u++) {
+        for (let v = 2; v < 0.6 * D; v++) {
+          const x = horiz ? u : k === 1 ? w - 1 - v : v, y = horiz ? (k === 0 ? v : h - 1 - v) : u;
+          if (mag[y * w + x] > thr) { pts.push([x, y]); break; }
+        }
+      }
+      const o = [];
+      if (pts.length > 0.2 * L) {
+        let best = null, bi = 0;
+        for (let it = 0; it < 150; it++) {
+          const a = pts[Math.floor(rnd() * pts.length)], b = pts[Math.floor(rnd() * pts.length)];
+          const dx = b[0] - a[0], dy = b[1] - a[1], ln = Math.hypot(dx, dy); if (ln < 0.15 * L) continue;
+          if ((horiz ? Math.abs(dy) / Math.abs(dx || 1e-9) : Math.abs(dx) / Math.abs(dy || 1e-9)) > 0.6) continue;
+          let c = 0; for (const p of pts) if (Math.abs((p[0] - a[0]) * dy - (p[1] - a[1]) * dx) / ln < 1.3) c++;
+          if (c > bi) { bi = c; best = [a, b, dx, dy, ln]; }
+        }
+        if (best && bi > 0.25 * L) {
+          const [a, , dx, dy, ln] = best, inl = pts.filter(p => Math.abs((p[0] - a[0]) * dy - (p[1] - a[1]) * dx) / ln < 1.3);
+          const l = fitLine(inl); if (l) o.push(l);
+        }
+      }
+      if (!o.length || pts.length < 0.6 * L) o.push(border[k]);
+      opts.push(o);
+    }
+    for (const a of opts[0]) for (const b of opts[1]) for (const c of opts[2]) for (const d of opts[3]) {
+      const L4 = [a, b, c, d], q = [];
+      for (let k = 0; k < 4; k++) { const p = isectLines(L4[(k + 3) % 4], L4[k]); if (!p) break; q.push([Math.min(w - 1, Math.max(0, p[0])), Math.min(h - 1, Math.max(0, p[1]))]); }
+      if (q.length === 4 && convexQuad(q) && polyArea(q) > 0.1 * w * h) out.push({ q, src: "Kanten" });
+    }
+  }
+  return out;
+}
+
 /* ---------- Kandidaten aus Linien (Hough über Kanten mit Richtung) ---------- */
 const TC = Array.from({ length: 180 }, (_, t) => Math.cos(t * Math.PI / 180)), TS = Array.from({ length: 180 }, (_, t) => Math.sin(t * Math.PI / 180));
 function lineCandidates(A) {
@@ -284,7 +333,7 @@ function lineCandidates(A) {
   // Kantenpixel: lokale Maxima, Schwelle nach Median der Gradienten (adaptiv)
   const samp = []; for (let i = 0; i < n; i += 7) samp.push(mag[i]);
   samp.sort((a, b) => a - b);
-  const thr = Math.max(1.5, 2 * samp[samp.length >> 1], samp[Math.floor(samp.length * 0.7)]);
+  const thr = Math.max(0.7, 4 * samp[samp.length >> 1], Math.min(samp[Math.floor(samp.length * 0.7)], 3));
   const off = Math.ceil(Math.sqrt(w * w + h * h)), RR = 2 * off + 1, acc = new Float32Array(180 * RR);
   for (let y = 2; y < h - 2; y++) for (let x = 2; x < w - 2; x++) {
     const i = y * w + x, m = mag[i]; if (m < thr) continue;
@@ -391,7 +440,7 @@ function refine(A, q0, radii) {
       const dx = r[0] - p[0], dy = r[1] - p[1], len = Math.sqrt(dx * dx + dy * dy) || 1, nx = dy / len, ny = -dx / len, K = 48, pts = [], P = proj(A, q, k);
       for (let i = 0; i < K; i++) {
         const t = 0.05 + 0.9 * i / (K - 1), bx = p[0] + dx * t, by = p[1] + dy * t, pr = probe(A, bx, by, nx, ny, R, R > 4 ? 1 : 0.5, P);
-        if (pr.D > Math.max(1, 0.06 * P.c)) pts.push([bx + nx * pr.s, by + ny * pr.s]);
+        if (pr.D > Math.max(0.6, 0.06 * P.c)) pts.push([bx + nx * pr.s, by + ny * pr.s]);
       }
       const fl = pts.length >= K * 0.25 ? fitLine(pts) : null;
       lines.push(fl && fl.inl > 0.3 ? fl : { p: [p[0], p[1]], d: [dx / len, dy / len] });
@@ -404,6 +453,85 @@ function refine(A, q0, radii) {
     if (convexQuad(nq)) q = nq;
   }
   return q;
+}
+/* Kante als Ganzes: an vielen Stellen der Seite Stufe innen minus außen (2-4 px), Anteil positiver Stufen und t-Wert */
+function lineStep(A, P, p, dx, dy, nx, ny, t0 = 0.05, t1 = 0.95) {
+  const K = 48, d = [], sc = Math.max(A.w, A.h) / ANALYSIS;
+  for (let i = 0; i < K; i++) {
+    const t = t0 + (t1 - t0) * i / (K - 1), bx = p[0] + dx * t, by = p[1] + dy * t;
+    const v = o => pval(A, P, bx + nx * o * sc, by + ny * o * sc);
+    const a = Math.min((v(-2) + v(-4)) / 2, v(-9), v(-14)); d.push(Math.min(a - (v(2) + v(4)) / 2, a - (v(6) + v(9)) / 2, a - v(14), a - v(21)));
+  }
+  const m = median(d), sd = 1.4826 * median(d.map(x => Math.abs(x - m))) + 0.05;   // robust gegen Glanzflecken
+  const pos = d.filter(x => x > 0).length / K, tv = m / (sd / Math.sqrt(K));
+  return Math.max(0, Math.min(1, (pos - 0.6) / 0.35)) * Math.max(0, Math.min(1, (tv - 3) / 6)) * Math.max(0, Math.min(1, m / (0.3 * P.c + 1e-6)));
+}
+/* Bildrand als Seite k: gibt es zwischen Bildrand und Gegenseite eine durchgehende Papierkante (geneigt wie die
+   Gegenseite)? Dann hat der Kandidat die echte Blattkante übersprungen. Ergebnis 0 (keine) bis 1 (deutlich). */
+function innerEdge(A, q, k) {
+  const a = q[k], b = q[(k + 1) % 4], c = q[(k + 2) % 4], d = q[(k + 3) % 4];
+  const span = Math.max(Math.hypot(d[0] - a[0], d[1] - a[1]), Math.hypot(c[0] - b[0], c[1] - b[1])) || 1;
+  let best = 0;
+  for (let px = 4; px < 0.35 * span; px += 2.5) {
+    const f = px / span, p = [a[0] + (d[0] - a[0]) * f, a[1] + (d[1] - a[1]) * f], r = [b[0] + (c[0] - b[0]) * f, b[1] + (c[1] - b[1]) * f];
+    const dx = r[0] - p[0], dy = r[1] - p[1], len = Math.hypot(dx, dy) || 1;
+    const nx = dy / len, ny = -dx / len;   // nur der mittlere Teil: die Blattecken können am anderen Bildrand liegen
+    best = Math.max(best, localStep(A, p, dx, dy, nx, ny, 0.15, 0.85));   // Farbrichtung der Linie selbst: beide Polaritäten
+  }
+  return best;
+}
+/* wie lineStep, aber mit der Farbrichtung genau dieser Linie (Farbton statt Helligkeit, z. B. bläuliches Papier auf weißem Tisch) */
+function localStep(A, p, dx, dy, nx, ny, t0 = 0.05, t1 = 0.95, Pref = null) {
+  const sc = Math.max(A.w, A.h) / ANALYSIS, ci = [0, 0, 0], co = [0, 0, 0];
+  for (let i = 0; i < 16; i++) {
+    const t = t0 + (t1 - t0) * i / 15, bx = p[0] + dx * t, by = p[1] + dy * t;
+    for (let c = 0; c < 3; c++) for (const o of [-2, -4]) ci[c] += bil(A.ch[c], A.w, A.h, bx + nx * o * sc, by + ny * o * sc) / 32;
+    for (let c = 0; c < 3; c++) for (const o of [6, 9, 14, 21]) co[c] += bil(A.ch[c], A.w, A.h, bx + nx * o * sc, by + ny * o * sc) / 64;
+  }
+  const d = ci.map((v, c) => v - co[c]), c = Math.hypot(...d); if (c < 2.5) return 0;
+  const u = d.map(v => v / c);
+  if (Pref && Pref.c > 6 && u[0] * Pref.u[0] + u[1] * Pref.u[1] + u[2] * Pref.u[2] < 0) return 0;   // Papier muss innen liegen
+  return lineStep(A, { u, ub: u[0] * co[0] + u[1] * co[1] + u[2] * co[2], c: c / 0.3 * 0.6 }, p, dx, dy, nx, ny, t0, t1);
+}
+/* feine Schattenlinie an der Blattkante (1-3 px dunkler als Papier und Untergrund), über die ganze Seite */
+function valleyStep(A, p, dx, dy, nx, ny) {
+  const K = 48, d = [], sc = Math.max(A.w, A.h) / ANALYSIS, P = { u: [0.577, 0.577, 0.577], ub: 0 };
+  for (let i = 0; i < K; i++) {
+    const t = 0.05 + 0.9 * i / (K - 1), bx = p[0] + dx * t, by = p[1] + dy * t;
+    const v = o => pval(A, P, bx + nx * o * sc, by + ny * o * sc);
+    const a = Math.min((v(-3) + v(-5)) / 2, v(-9), v(-14)), o = Math.min((v(4) + v(6)) / 2, v(10), v(16));
+    d.push(Math.min(a, o) - Math.min(v(-1), v(0), v(1), v(2)));
+  }
+  const m = median(d), sd = 1.4826 * median(d.map(x => Math.abs(x - m))) + 0.05;
+  const pos = d.filter(x => x > 1).length / K, tv = m / (sd / Math.sqrt(K));
+  return Math.max(0, Math.min(1, (pos - 0.6) / 0.35)) * Math.max(0, Math.min(1, (tv - 3) / 9)) * Math.max(0, Math.min(1, (m - 1) / 3));
+}
+/* schwache Kanten nachführen: jede Seite (Endpunkte einzeln quer verschoben) dorthin, wo die Kante über die ganze
+   Länge am deutlichsten ist (Stufe, Farbton oder Schattenlinie); Ecken neu aus den Geraden */
+function edgeEvidence(A, p, r, P) {
+  const dx = r[0] - p[0], dy = r[1] - p[1], len = Math.hypot(dx, dy) || 1, nx = dy / len, ny = -dx / len;
+  return Math.max(localStep(A, p, dx, dy, nx, ny, 0.05, 0.95, P), 0.8 * Math.max(0, 1 - P.c / 30) * valleyStep(A, p, dx, dy, nx, ny));
+}
+function snapWeak(A, q, R) {
+  const { w, h } = A, lines = [];
+  for (let k = 0; k < 4; k++) {
+    const p = q[k], r = q[(k + 1) % 4], dx = r[0] - p[0], dy = r[1] - p[1], len = Math.hypot(dx, dy) || 1, nx = dy / len, ny = -dx / len;
+    if (onBorder(p, r, w, h, 2.5)) { lines.push({ p, d: [dx / len, dy / len] }); continue; }
+    const at = (s1, s2) => [[p[0] + nx * s1, p[1] + ny * s1], [r[0] + nx * s2, r[1] + ny * s2]], P = proj(A, q, k);
+    let b1 = 0, b2 = 0, be = edgeEvidence(A, ...at(0, 0), P);
+    for (let s = -R; s <= R; s += R / 6) { const e = edgeEvidence(A, ...at(s, s), P); if (e > be + 0.02) { be = e; b1 = b2 = s; } }   // parallel
+    for (const st of [R / 6, R / 18]) {   // dann jedes Ende einzeln (Neigung)
+      const c1 = b1, c2 = b2;
+      for (let s1 = -2 * st; s1 <= 2 * st + 1e-9; s1 += st) for (let s2 = -2 * st; s2 <= 2 * st + 1e-9; s2 += st) {
+        if (!s1 && !s2) continue;
+        const e = edgeEvidence(A, ...at(c1 + s1, c2 + s2), P); if (e > be + 0.02) { be = e; b1 = c1 + s1; b2 = c2 + s2; }
+      }
+    }
+    const [a, b] = at(b1, b2); lines.push({ p: a, d: [b[0] - a[0], b[1] - a[1]] });
+  }
+  const out = [];
+  for (let k = 0; k < 4; k++) { const p = isectLines(lines[(k + 3) % 4], lines[k]); if (!p) return null; out.push([Math.min(w - 1, Math.max(0, p[0])), Math.min(h - 1, Math.max(0, p[1]))]); }
+  return out;
 }
 function score(A, q) {
   const { w, h } = A, n = w * h;
@@ -422,14 +550,17 @@ function score(A, q) {
         if (v[0] && v.filter(Boolean).length >= 3) sup++; continue;
       }
       const pr = probe(A, bx, by, nx, ny, 1.5, 0.5, P);
-      if (pr.D > Math.max(1.5, 0.08 * C)) sup++;
+      if (pr.D > Math.max(0.8, 0.08 * C)) sup++;
       // weiter draußen muss Untergrund sein (sonst ist es z. B. eine Textzeile oder Tabellenlinie)
       const fv = far.map(o => { const x = bx + nx * o, y = by + ny * o; return x < 0 || y < 0 || x >= w || y >= h ? -1 : pval(A, P, x, y); }).sort((a, b) => a - b);
       if (fv[1] < P.ref) farOk++;
     }
     sup /= K;
-    if (b) { borders++; sides.push(0.8 * sup); continue; }
-    sides.push(sup * Math.min(1, farOk / K / 0.8) * Math.min(1, C / 20) ** 0.5);
+    if (b) { borders++; sides.push(0.8 * sup * (1 - innerEdge(A, q, k))); continue; }
+    const fo = Math.min(1, farOk / K / 0.8);
+    // schwache Kante: Stufe Papier -> Untergrund über die ganze Seitenlänge gemittelt (Vorzeichen-Konsistenz und t-Wert)
+    const L = Math.max(lineStep(A, P, p, dx, dy, nx, ny), localStep(A, p, dx, dy, nx, ny, 0.05, 0.95, P), 0.8 * Math.max(0, 1 - C / 30) * valleyStep(A, p, dx, dy, nx, ny));
+    sides.push(Math.max(sup * fo * Math.min(1, C / 20) ** 0.5, L * fo));
   }
   if (borders >= 3) return null;
   const mean = (sides[0] + sides[1] + sides[2] + sides[3]) / 4, mn = Math.min(...sides);
@@ -448,7 +579,8 @@ function score(A, q) {
   // Seitenverhältnis: A4/Letter/A5 hoch oder quer, Belege länger; quadratische Flächen sind meist Textblöcke oder Tabellen
   if (!borders) { const ar = asp; geo *= ar < 1.15 ? 0.75 : ar < 1.25 ? 0.9 : 1; }
   const C = P0.c, contrast = Math.min(1, Math.max(0, C / 25));
-  const conf = mean * (0.6 + 0.4 * mn) * geo * (0.7 + 0.3 * contrast);
+  // eine Seite ganz ohne Kante: eher Textblock, Teilfläche oder Schattenkante als das Blatt
+  const conf = mean * (0.6 + 0.4 * mn) * geo * (0.7 + 0.3 * contrast) * Math.min(1, 0.4 + 4 * mn);
   return { conf, rank: conf * Math.pow(area, 0.15), mean, mn, C, area, borders, sides };
 }
 
@@ -468,7 +600,7 @@ export function findQuad(px, w, h) {
   T.push(performance.now());
   const R0 = Math.round(0.03 * Math.max(B.w, B.h));
   const cands = [];
-  for (const g of [borderCandidates, floodCandidates, maskCandidates, lineCandidates]) cands.push(...g(B));
+  for (const g of [borderCandidates, floodCandidates, maskCandidates, lineCandidates, scanCandidates]) cands.push(...g(B));
   T.push(performance.now());
   // erst grob im kleinen Bild anpassen, gleiche Ergebnisse zusammenfassen, dann fein im großen Bild
   const near = (a, b, tol) => a.every((p, i) => Math.abs(p[0] - b[i][0]) + Math.abs(p[1] - b[i][1]) < tol);
@@ -487,6 +619,12 @@ export function findQuad(px, w, h) {
   for (const { qb, c } of top) {
     const q = refine(A, qb.map(p => [p[0] * kx, p[1] * ky]), [3, 1.5]), s = score(A, q);
     if (s) done.push({ ...s, q, src: c.src });
+  }
+  // unsicherer Spitzenkandidat: schwache Kanten nachführen (helles Blatt auf hellem Grund)
+  for (const d of done.slice().sort((a, b) => b.rank - a.rank).slice(0, 1)) {
+    if (d.conf >= 0.6) continue;
+    const q = snapWeak(A, d.q, Math.round(0.04 * Math.max(A.w, A.h))), s = q && convexQuad(q) ? score(A, q) : null;
+    if (s && s.conf > d.conf) done.push({ ...s, q, src: d.src });
   }
   const best = done.reduce((a, b) => (!a || b.rank > a.rank ? b : a), null);
   T.push(performance.now());
