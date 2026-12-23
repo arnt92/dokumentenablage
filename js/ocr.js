@@ -40,6 +40,7 @@ export function preprocess(img) {
 export async function recognize(blobs, progress, signal) {
   const worker = await getWorker(), lines = [], texts = [];
   const abort = new Promise((_, rej) => { if (signal) signal.addEventListener("abort", () => { stopOcr(); rej(Object.assign(new Error("Abgebrochen"), { code: "cancelled" })); }, { once: true }); });
+  abort.catch(() => {});
   for (let n = 0; n < blobs.length; n++) {
     if (signal?.aborted) throw Object.assign(new Error("Abgebrochen"), { code: "cancelled" });
     const c = preprocess(await loadImg(blobs[n]));

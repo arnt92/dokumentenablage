@@ -120,9 +120,11 @@ test("KI mit 401: stiller Rückfall auf die Regeln; vorübergehender Fehler beim
   assert.equal(state.ai.length, 1);
   assert.equal(await page.locator("#fname").innerText(), "2026-02-05_Musterwerke_Rechnung.pdf");
   await page.getByRole("button", { name: "In OneDrive ablegen" }).click();
-  /* gleicher Name, anderer Inhalt: bei einer PDF-Datei ohne Rückfrage als (2) */
+  /* gleicher Name, anderer Inhalt: Hinweiskarte (nicht vergleichbar, Datum, Ordner und Art gleich), dann als (2) */
+  await page.getByText("(Ähnlichkeit mittel)").waitFor({ timeout: 30000 });
+  await page.getByRole("button", { name: "Trotzdem ablegen" }).click();
   await page.getByRole("heading", { name: "Abgelegt" }).waitFor({ timeout: 60000 });
-  await page.getByText(/Gleicher Name, anderer Inhalt/).waitFor();
+  await page.getByText(/Trotzdem abgelegt als .*\(2\)/).waitFor();
   assert.ok(drive.byPath("00_Dokumente_/06_Wohnen/Musterwerke/2026-02-05_Musterwerke_Rechnung (2).pdf"));
   assert.equal(puts(drive).filter(p => p.path.endsWith("Rechnung.pdf:/content")).length, 2, "503, dann Wiederholung mit 409");
   assert.deepEqual(state.errors.filter(e => !/KI/.test(e)), []);
@@ -226,6 +228,98 @@ test("Ohne Netz: App startet aus dem Speicher, Foto in den Stapel, Texterkennung
   assert.match(await page.locator("#fname").innerText(), /^2026-03-12_Musterwerke.*_Rechnung\.pdf$/);
   await page.getByRole("button", { name: "In OneDrive ablegen" }).click();
   await page.getByText("Keine Internetverbindung. Die Dokumente bleiben im Stapel.").waitFor();
+  assert.deepEqual(state.errors, []);
+  await context.close();
+});
+
+/* ---------- Inhaltliche Duplikate: neues Foto eines schon abgelegten Scans ---------- */
+const ALT = "00_Dokumente_/06_Wohnen/Musterwerke/2026-03-12_Musterwerke-Energie_Rechnung.pdf";
+const NEU = "00_Dokumente_/06_Wohnen/Musterwerke/2026-03-12_Musterwerke_Rechnung.pdf";
+/* Scan ohne Textebene, wie ihn die App selbst erzeugt */
+async function scanPdf(page) {
+  const jpeg = (await letterImage(page, LETTER)).toString("base64");
+  return Buffer.from(await page.evaluate(async b64 => {
+    const { buildPdf } = await import("./js/pdfutil.js");
+    const pdf = await buildPdf([{ blob: await (await fetch("data:image/jpeg;base64," + b64)).blob() }]);
+    return await new Promise(r => { const f = new FileReader(); f.onload = () => r(f.result.split(",")[1]); f.readAsDataURL(pdf); });
+  }, jpeg), "base64");
+}
+async function newPhoto(oldPath) {
+  const drive = sampleDrive();
+  const app = await start({ drive }), { page } = app;
+  await setupAndLogin(page);
+  const old = drive.put(oldPath, await scanPdf(page));
+  await page.locator("input[data-cam]").first().setInputFiles(jpg("foto.jpg", await letterImage(page, LETTER, { photo: true })));
+  await page.getByRole("button", { name: "Übernehmen" }).click();
+  await page.getByRole("button", { name: "Weiter", exact: true }).click();
+  await page.getByRole("button", { name: "In OneDrive ablegen" }).click({ timeout: 90000 });
+  const create = page.getByRole("button", { name: "Anlegen & ablegen" }), card = page.getByText("Liegt vermutlich schon ab:");
+  await create.or(card).first().waitFor({ timeout: 60000 });
+  if (await create.isVisible()) await create.click();
+  await card.waitFor({ timeout: 60000 });
+  return { ...app, drive, old };
+}
+
+test("Duplikat nach Inhalt: Karte, „Nicht ablegen“ legt nichts ab", T, async () => {
+  const { context, page, state, drive, old } = await newPhoto(ALT);
+  const dialog = page.getByRole("dialog");
+  assert.match(await dialog.innerText(), /06_Wohnen\/Musterwerke\/2026-03-12_Musterwerke-Energie_Rechnung\.pdf \(Ähnlichkeit hoch\)/);
+  assert.equal(await dialog.getByRole("link", { name: "In OneDrive öffnen" }).getAttribute("href"), "https://onedrive.live.com/x/" + old.id);
+  await dialog.getByRole("img", { name: /Vorschau/ }).waitFor();
+  await shot(page, "14-inhaltsduplikat");
+  await dialog.getByRole("button", { name: "Nicht ablegen" }).click();
+  await page.getByRole("button", { name: "Verwerfen" }).click();
+  await page.getByRole("heading", { name: "Nicht abgelegt" }).waitFor();
+  assert.equal(puts(drive).length, 0);
+  assert.ok(drive.items.has(old.id));
+  await page.getByRole("button", { name: "Nächstes Dokument" }).click();
+  await page.getByRole("heading", { name: "Dokument ablegen" }).waitFor();
+  assert.deepEqual(state.errors, []);
+  await context.close();
+});
+
+test("Duplikat nach Inhalt: anderer Ordner und anderer Absendername, „Trotzdem ablegen“ legt ab", T, async () => {
+  const { context, page, state, drive, old } = await newPhoto("00_Dokumente_/07_Fahrzeuge/Wagen/Leasing Rechnung/2026-03-12_Ganz-Anders_Rechnung.pdf");
+  assert.match(await page.getByRole("dialog").innerText(), /Leasing Rechnung[\s\S]*Ähnlichkeit hoch/);
+  await page.getByRole("button", { name: "Trotzdem ablegen" }).click();
+  await page.getByRole("heading", { name: "Abgelegt" }).waitFor({ timeout: 30000 });
+  assert.ok(drive.byPath(NEU));
+  assert.ok(drive.items.has(old.id));
+  assert.deepEqual(state.errors, []);
+  await context.close();
+});
+
+test("Duplikat nach Inhalt: „Vorhandene ersetzen“ fragt nach, löscht die alte und legt die neue ab", T, async () => {
+  const { context, page, state, drive, old } = await newPhoto(NEU);   // gleicher Name: das neue bekommt ihn danach
+  await page.getByRole("button", { name: "Vorhandene ersetzen" }).click();
+  assert.ok(drive.items.has(old.id), "erst nach Rückfrage");
+  await page.getByRole("button", { name: "Ersetzen", exact: true }).click();
+  await page.getByRole("heading", { name: "Abgelegt" }).waitFor({ timeout: 30000 });
+  await page.getByText(/Vorhandene ersetzt/).waitFor();
+  assert.equal(drive.items.has(old.id), false);
+  assert.deepEqual(drive.files("00_Dokumente_/06_Wohnen/Musterwerke/"), [NEU]);
+  assert.deepEqual(state.errors, []);
+  await context.close();
+});
+
+test("Eingang: inhaltliches Duplikat wird übersprungen, markiert und nicht gelöscht", T, async () => {
+  const drive = sampleDrive();
+  const old = drive.put("00_Dokumente_/06_Wohnen/Miete/2026-02-05_Musterwerke_Rechnung.pdf", textPdf([...PDF_LINES, "Zusatz"]));
+  const inbox = drive.put("00_Dokumente_/_Eingang/scan1.pdf", textPdf(PDF_LINES));
+  const { context, page, state } = await start({ drive });
+  await setupAndLogin(page);
+  await page.getByRole("button", { name: /Eingang sortieren/ }).click();
+  await page.getByRole("button", { name: "In OneDrive ablegen" }).click({ timeout: 90000 });
+  await page.getByRole("button", { name: "Anlegen & ablegen" }).click();
+  await page.getByText("(Ähnlichkeit hoch)").waitFor({ timeout: 60000 });
+  await page.getByRole("button", { name: "Nicht ablegen" }).click();
+  await page.getByText("Die Datei bleibt im Eingang.").waitFor();
+  assert.equal(drive.pathOf(drive.items.get(inbox.id)), "00_Dokumente_/_Eingang/scan1.pdf");
+  assert.ok(drive.items.has(old.id));
+  assert.equal(drive.byPath("00_Dokumente_/06_Wohnen/Musterwerke"), null, "kein Ordner angelegt");
+  assert.equal(drive.log.filter(l => l.method === "DELETE" || l.method === "PATCH").length, 0);
+  await page.getByRole("button", { name: "Nächstes Dokument" }).click();
+  await page.getByText("1 davon vermutlich schon abgelegt").waitFor();
   assert.deepEqual(state.errors, []);
   await context.close();
 });

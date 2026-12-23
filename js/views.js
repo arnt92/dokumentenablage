@@ -54,7 +54,9 @@ function vSetup() {
 /* ---------- Start und Stapel ---------- */
 const eingangBtn = cls => {
   const E = S.eingang; if (!E?.ok.length) return null;
+  const marks = ls.get("eingangMarks", {}), marked = E.ok.filter(f => marks[f.id]).length;
   return [h("button", { class: "btn " + cls, onclick: intake.importEingang }, svg(I.up, 24), "Eingang sortieren", h("span", { class: "cnt" }, String(E.ok.length))),
+    marked ? h("div", { class: "muted small hint" }, `${marked} davon vermutlich schon abgelegt`) : null,
     E.skip ? h("div", { class: "muted small hint" }, `${pl(E.skip, "weitere Datei", "weitere Dateien")} nicht unterstützt`) : null];
 };
 const signInBtn = () => clientId() && !auth.signedIn() ? h("button", { class: "btn sec", onclick: filing.doLogin }, "Bei Microsoft anmelden") : null;
@@ -204,6 +206,7 @@ function vReview() {
     h("div", { class: "cols" }, h("div", { class: "colL" }, h("div", { class: "preview" }, h("img", { src: d.pages[0].url, alt: "Erste Seite" }))), h("div", { class: "colR" },
       h("div", { class: "body" },
         R.aiNote ? h("div", { class: "note" }, R.aiNote) : null,
+        d.src === "eingang" && ls.get("eingangMarks", {})[d.eid] ? h("div", { class: "note" }, "Schon einmal übersprungen: liegt vermutlich schon ab als " + ls.get("eingangMarks", {})[d.eid]) : null,
         R.low && !R.ok ? h("div", { class: "note" }, (R.reason || "Ich bin mir nicht sicher.") + " Bitte Ordner und Absender prüfen.") : null,
         h("div", {}, h("div", { class: "label" }, "Ablegen in"), crumb(R.pfad, isNewPath(R.pfad))),
         R.alts.length ? h("div", {}, h("div", { class: "label" }, "Oder lieber hier?"), h("div", { class: "chips" },
@@ -259,13 +262,14 @@ const ICON = {
 };
 function vSummary() {
   const docs = S.docs.filter(d => S.sumIds.includes(d.id)), fails = docs.filter(d => d.status === "fail"), stays = docs.filter(d => d.status === "stay").length;
+  const skipped = docs.filter(d => d.status === "dup" && d.doneInfo.skipped).length, open = fails.length + stays + skipped;
   const rows = docs.map(d => {
-    const good = d.status === "done" || d.status === "dup", I2 = d.doneInfo;
+    const I2 = d.doneInfo, kept = d.status === "stay" || !!(d.status === "dup" && I2.skipped), good = !kept && (d.status === "done" || d.status === "dup");
     const title = d.status === "dup" ? I2.note : d.status === "stay" ? "Bleibt im Eingang" : d.status === "done" ? I2.pfad.join("  ›  ") : d.res.pfad.join("  ›  ");
     const sub = d.status === "dup" ? [I2.pfad.join("  ›  ") + "  ›  ", webLink(I2) ? h("a", { href: webLink(I2), target: "_blank", rel: "noopener", style: "color:var(--accent)" }, I2.name) : I2.name]
       : d.status === "done" ? I2.name : d.status === "stay" ? d.origName : d.res.name;
     return h("div", { class: "sumrow" },
-      h("span", { class: good ? "ico ok" : d.status === "stay" ? "ico" : "ico bad", html: good ? ICON.ok : d.status === "stay" ? ICON.stay : ICON.bad }),
+      h("span", { class: good ? "ico ok" : kept ? "ico" : "ico bad", html: good ? ICON.ok : kept ? ICON.stay : ICON.bad }),
       h("div", { style: "flex:1;min-width:0" }, h("div", { style: "font-weight:650;word-break:break-word" }, title),
         h("div", { class: "small muted", style: "word-break:break-word" }, sub),
         d.status === "done" && I2.note ? h("div", { class: "small muted" }, I2.note) : null,
@@ -275,7 +279,7 @@ function vSummary() {
       d.status === "fail" ? h("button", { class: "link", onclick: () => d.needsLogin && !auth.signedIn() ? filing.doLogin() : filing.putDocs([d]) }, d.needsLogin && !auth.signedIn() ? "Anmelden" : "Nochmal") : null);
   });
   return [h("div", { class: "top" }),
-    h("div", { class: "body" }, h("h2", { style: "margin:0;font-size:26px" }, fails.length || stays ? (docs.length - fails.length - stays) + " von " + docs.length + " abgelegt" : docs.length > 1 ? "Alle abgelegt" : "Abgelegt"),
+    h("div", { class: "body" }, h("h2", { style: "margin:0;font-size:26px" }, open ? (open === docs.length && docs.length === 1 ? "Nicht abgelegt" : (docs.length - open) + " von " + docs.length + " abgelegt") : docs.length > 1 ? "Alle abgelegt" : "Abgelegt"),
       h("div", { class: "list sum" }, rows),
       fails.length ? h("div", { class: "muted small" }, "Nicht abgelegte Dokumente bleiben im Stapel.") : null,
       S.dupLimited ? h("div", { class: "muted small" }, "Duplikatprüfung nur im Zielordner (Dateiindex noch nicht fertig).") : null),

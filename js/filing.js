@@ -6,10 +6,11 @@ import * as fi from "./fileindex.js";
 import { signedIn, login, AuthNeeded } from "./auth.js";
 import { ls, rootPath } from "./settings.js";
 import { quickXorOfBlob, sha256 } from "./hash.js";
-import { safeName, cleanName, normName, metaMatch } from "./names.js";
+import { safeName, cleanName, normName } from "./names.js";
 import { learn, suggestFeatures, EINGANG } from "./rules.js";
 import { buildPdf } from "./pdfutil.js";
 import { persist } from "./stack.js";
+import { findContentDup, dupCard } from "./dupcheck.js";
 import { extOf, loadEingang, dropDoc } from "./intake.js";
 
 export function errText(e) {
@@ -28,8 +29,8 @@ export function errText(e) {
 const errRaw = e => JSON.stringify({ status: e?.status, code: e?.code, message: String(e?.message || e) }).slice(0, 600);
 
 const topOf = p => String(p).split("/")[0];
-/* same = bytegleich vorhanden | ask = vermutlich dasselbe | none */
-export async function checkDup({ targetId, targetPath, name, blob, meta, selfId, fresh }) {
+/* same = bytegleich vorhanden | ask = nicht prüfbar, vielleicht dasselbe | none (mit cands für den Inhaltsvergleich) */
+export async function checkDup({ targetId, targetPath, blob, selfId }) {
   const hash = await quickXorOfBlob(blob), cands = new Map();
   if (store.data.indexReady) for (const f of fi.files(store.data.index)) if (f.id !== selfId && topOf(f.path) !== EINGANG) cands.set(f.id, f);
   if (!store.data.indexReady) S.dupLimited = true;
@@ -50,12 +51,7 @@ export async function checkDup({ targetId, targetPath, name, blob, meta, selfId,
     } catch { unsure = f; }
   }
   if (unsure) return { kind: "ask", file: unsure };
-  if (fresh) {   // neu gescannte PDFs sind nie bytegleich: nach Name und Inhaltsangaben vergleichen
-    const nn = normName(name);
-    const hits = [...cands.values()].filter(f => normName(f.name) === nn || metaMatch(f.name, meta)).sort((a, b) => (a.path === targetPath ? 0 : 1) - (b.path === targetPath ? 0 : 1));
-    if (hits.length) return { kind: "ask", file: hits[0] };
-  }
-  return { kind: "none" };
+  return { kind: "none", cands: [...cands.values()] };
 }
 const askDup = f => sheet({ title: "Schon vorhanden?", text: `Dieses Dokument gibt es vermutlich schon: „${f.path}“ (${f.name}). Trotzdem ablegen?`, ok: "Überspringen", alt: "Trotzdem ablegen", altLink: true });
 function markDup(d, f, note) { d.status = "dup"; d.err = null; d.errRaw = null; d.doneInfo = { pfad: f.path.split("/").filter(Boolean), name: f.name, id: f.id, webUrl: f.webUrl || "", note }; }
@@ -119,9 +115,8 @@ async function uploadDoc(d) {
     wanted = safeName(cleanName(R.name, R.datum, ext));
 
     S.busyText = S.batchLabel + "Prüfe, ob die Datei schon vorhanden ist …"; render();
-    const fresh = d.kind === "scan";
-    const dup = await checkDup({ targetId: (await folderByPath(R.pfad))?.id, targetPath: pfad, name: wanted, blob, fresh, selfId: d.eid, meta: { absender: R.absender, datum: R.datum, art: R.art } });
-    let note = "";
+    const dup = await checkDup({ targetId: (await folderByPath(R.pfad))?.id, targetPath: pfad, blob, selfId: d.eid });
+    let note = "", replace = null;
     if (dup.kind === "same") {
       if (d.err && dup.file.path === pfad && normName(dup.file.name) === normName(wanted) && d.src !== "eingang") return done(d, dup.file, "");   // war beim letzten Versuch schon angekommen
       if (d.src === "eingang") {
@@ -137,17 +132,77 @@ async function uploadDoc(d) {
         return;
       }
       note = "Trotzdem abgelegt";
+    } else {
+      S.busyText = S.batchLabel + "Prüfe, ob das schon abgelegt ist …"; render();
+      const hit = await findContentDup({ cands: dup.cands, name: wanted, targetPath: pfad, selfId: d.eid, ocr: d.ocr, meta: { absender: R.absender, datum: R.datum, art: R.art } });
+      if (hit) {
+        const choice = await askContentDup(d, hit);
+        if (hit.thumb) URL.revokeObjectURL(hit.thumb);
+        if (choice === "skip") return skipDup(d, hit);
+        if (!choice) { d.status = "fail"; d.err = "Abgebrochen – nicht abgelegt. Das Dokument bleibt im Stapel."; d.errRaw = null; return; }
+        if (choice === "replace") replace = hit.file; else note = "Trotzdem abgelegt";
+      }
     }
     const target = await ensureFolders(R.pfad);
     S.busyText = S.batchLabel + (d.src === "eingang" ? "Wird verschoben …" : "Wird in OneDrive abgelegt …"); render();
-    const item = d.src === "eingang"
+    let item = d.src === "eingang"
       ? await graph.move(d.eid, target, wanted)
       : await graph.upload(target, wanted, blob, { onRetry: () => { S.busyText = S.batchLabel + "Neuer Versuch …"; render(); } });
     store.indexPut(item, target);
-    if (item.name !== wanted) note = (note ? note + " als " + item.name : "Gleicher Name, anderer Inhalt – als " + item.name + " abgelegt");
+    if (replace) ({ item, note } = await removeReplaced(replace, item, target, wanted));
+    if (item.name !== wanted && !replace) note = (note ? note + " als " + item.name : "Gleicher Name, anderer Inhalt – als " + item.name + " abgelegt");
+    if (d.src === "eingang") unmarkInbox(d.eid);
     done(d, item, note);
   } catch (e) { d.status = "fail"; d.err = errText(e); d.errRaw = errRaw(e); d.needsLogin = e?.code === "auth"; }
   finally { persist({ ...d, pdfBlob: undefined }); }
+}
+/* Hinweiskarte; "Ersetzen" und "Verwerfen" werden noch einmal nachgefragt */
+async function askContentDup(d, hit) {
+  const title = S.docs.length > 1 ? `Dokument ${S.docs.indexOf(d) + 1}: Schon vorhanden?` : "Schon vorhanden?";
+  for (;;) {
+    const choice = await dupCard(hit, { inbox: d.src === "eingang", title });
+    if (choice === "skip" && d.src !== "eingang") {
+      if (await sheet({ title: "Nicht ablegen?", text: "Das Dokument wird aus dem Stapel verworfen. Die vorhandene Datei bleibt, wie sie ist.", ok: "Verwerfen" }) !== "ok") continue;
+    }
+    if (choice === "replace") {
+      if (await sheet({ title: "Vorhandene ersetzen?", text: `„${hit.file.path}/${hit.file.name}“ wird in den OneDrive-Papierkorb gelegt, das neue Dokument wird abgelegt.`, ok: "Ersetzen" }) !== "ok") continue;
+    }
+    return choice;
+  }
+}
+/* Nichts ablegen. Im Eingang bleibt die Datei und wird gemerkt. */
+function skipDup(d, hit) {
+  const where = `${hit.file.path}/${hit.file.name}`;
+  if (d.src === "eingang") {
+    ls.set("eingangMarks", { ...ls.get("eingangMarks", {}), [d.eid]: where });
+    d.status = "stay"; d.err = null;
+    d.doneInfo = { pfad: d.res.pfad, name: d.origName, note: `Liegt vermutlich schon ab: ${where}. Die Datei bleibt im Eingang.` };
+  } else {
+    markDup(d, hit.file, "Nicht abgelegt – liegt vermutlich schon ab");
+    d.doneInfo.skipped = true;
+  }
+}
+export function unmarkInbox(id) {
+  const marks = ls.get("eingangMarks", {});
+  if (marks[id]) { delete marks[id]; ls.set("eingangMarks", marks); }
+}
+/* Erst wenn das neue Dokument liegt, kommt das alte in den Papierkorb. War der Name durch das alte belegt,
+   bekommt das neue ihn danach. Fehler hier machen das Ablegen nicht ungeschehen. */
+async function removeReplaced(old, item, target, wanted) {
+  let note = `Vorhandene ersetzt: „${old.name}“ liegt im OneDrive-Papierkorb`;
+  try {
+    const live = await graph.item(old.id);
+    if (live && !live.deleted) {
+      const q = live.file?.hashes?.quickXorHash;
+      if (live.id === item.id || !live.file || live.size !== old.size || (q && old.q && q !== old.q)) return { item, note: "Neu abgelegt. Die alte Datei hat sich inzwischen geändert und wurde nicht gelöscht." };
+      await graph.remove(old.id);
+    }
+    store.indexRemove(old.id);
+  } catch (e) { console.warn("Ersetzen", e); return { item, note: `Neu abgelegt, aber „${old.name}“ konnte nicht gelöscht werden.` }; }
+  if (item.name !== wanted) {
+    try { item = await graph.move(item.id, target, wanted); store.indexPut(item, target); } catch (e) { console.warn("Umbenennen", e); }
+  }
+  return { item, note };
 }
 /* In den Papierkorb kommt NUR die Datei im Eingang, nie die vorhandene, und nur nach Prüfung */
 async function trashInboxDup(d, existing) {

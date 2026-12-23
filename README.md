@@ -14,6 +14,9 @@ laufen auf deinem Gerät.
 - Dateinamen der Form `JJJJ-MM-TT_Absender_Dokumentart.pdf`
 - vor dem Anlegen eines neuen Ordners nachfragen
 - doppelte Dateien in der ganzen Dokumentenablage erkennen
+- vor dem Ablegen auch inhaltlich prüfen (neues Foto eines schon abgelegten Briefs): Dateien mit demselben
+  Datum im Namen werden verglichen; bei Verdacht wählst du „Nicht ablegen“, „Trotzdem ablegen“ oder
+  „Vorhandene ersetzen“
 - „Eingang sortieren“: Dateien aus `_Eingang` umbenennen und verschieben; byte-gleiche Doppelte wandern in den
   OneDrive-Papierkorb
 - freiwillig: Vorschläge zusätzlich von der Claude API

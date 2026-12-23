@@ -170,3 +170,6 @@ textarea.field{width:100%;min-height:84px;border-radius:16px;border:0;background
 .banner button{border:0;background:none;color:inherit;font:inherit;font-weight:700;text-decoration:underline;cursor:pointer;min-height:44px;padding:0 8px;flex:none}
 #update{position:fixed;left:12px;right:12px;top:max(12px,env(safe-area-inset-top));max-width:456px;margin:0 auto;z-index:30}
 .sheet{max-height:90vh;overflow:auto}
+.dupcard p{overflow-wrap:anywhere}.dupcard b{color:var(--text)}
+.dupthumb{display:grid;place-items:center;flex:none}.dupthumb img{max-height:18vh;max-width:100%;border-radius:10px;box-shadow:0 0 0 1px var(--line)}
+.dupcard a.link{text-align:center;color:var(--accent)}

@@ -40,6 +40,7 @@ beim nächsten Start wird sie eingelesen. Alle Beispiele hier sind erfunden.
 | `id` | eindeutig; fehlt sie, wird sie aus dem Namen gebildet |
 | `name` | Anzeigename, landet im Dateinamen |
 | `ordner` | Zielordner ab der Dokumentenwurzel, mit `/` |
+| `alias` | freiwillig: weitere Namen des Absenders (Liste), für die Duplikatsuche |
 | `erkennung.alle` | alle diese Wörter müssen vorkommen |
 | `erkennung.eines` | Stichworte; jeder Treffer gibt Punkte |
 | `erkennung.iban` | IBANs des Absenders (stärkstes Merkmal) |
