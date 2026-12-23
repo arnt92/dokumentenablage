@@ -35,7 +35,9 @@ test("iPhone: Einrichtung, Anmeldung, Foto, Texterkennung, Regelvorschlag, Ableg
   await page.locator("input[data-cam]").first().setInputFiles(jpg("foto.jpg", await letterImage(page, LETTER, { photo: true })));
   await page.getByRole("button", { name: "Übernehmen" }).waitFor();
   await shot(page, "03-zuschnitt");
-  assert.match(await page.locator(".diag").innerText(), /Kanten/);
+  assert.match(await page.locator(".diag").innerText(), /Erkennung: sicher/);
+  assert.equal(await page.locator(".crophint").innerText(), "Dokument erkannt");
+  assert.equal(await page.locator(".cropwrap").getAttribute("data-st"), "ok");
   await page.getByRole("button", { name: "Übernehmen" }).click();
   await page.getByRole("button", { name: "Weiter", exact: true }).click();
   await page.getByRole("button", { name: "In OneDrive ablegen" }).waitFor({ timeout: 90000 });

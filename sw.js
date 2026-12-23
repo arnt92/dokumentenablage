@@ -1,13 +1,13 @@
 /* Service Worker: App-Hülle und Bibliotheken für den Betrieb ohne Netz.
    APP_VERSION und VENDOR_VERSION setzt "node tools/version.mjs". */
-const APP_VERSION = "286eacb1a3";
+const APP_VERSION = "962ae93c42";
 const VENDOR_VERSION = "13ebbd3b8d";
 const APP = "da-app-" + APP_VERSION, VENDOR = "da-vendor-" + VENDOR_VERSION;
 
 const SHELL = [
   "./", "index.html", "config.js", "manifest.webmanifest", "css/app.css",
   "js/ai.js", "js/auth.js", "js/crop.js", "js/fileindex.js", "js/filing.js", "js/graph.js", "js/hash.js", "js/intake.js", "js/main.js",
-  "js/names.js", "js/ocr.js", "js/pdfutil.js", "js/rules.js", "js/settings.js", "js/stack.js", "js/store.js", "js/ui.js", "js/views.js",
+  "js/names.js", "js/ocr.js", "js/pdfutil.js", "js/quad.js", "js/rules.js", "js/settings.js", "js/stack.js", "js/store.js", "js/ui.js", "js/views.js",
   "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"
 ];
 const LIBS = [

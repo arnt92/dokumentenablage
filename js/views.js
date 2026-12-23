@@ -366,15 +366,15 @@ function vRule() {
 /* ---------- Zuschnitt ---------- */
 function vCrop() {
   const C = S.crop, pct = (v, m) => (v / m * 100).toFixed(3) + "%";
-  const ov = h("div", { html: `<svg viewBox="0 0 ${+C.w} ${+C.h}" preserveAspectRatio="none" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none"><polygon fill="rgba(15,118,110,.18)" stroke="#2dd4bf" stroke-width="3" vector-effect="non-scaling-stroke"/></svg>` });
+  const ov = h("div", { html: `<svg viewBox="0 0 ${+C.w} ${+C.h}" preserveAspectRatio="none" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none"><polygon stroke-width="3" vector-effect="non-scaling-stroke"/></svg>` });
   const sv = ov.firstChild, poly = sv.firstChild;
-  const diagEl = h("div", { class: "diag" });
+  const diagEl = h("div", { class: "diag" }), hint = h("div", { class: "crophint", role: "status" });
   const loupe = h("canvas", { class: "loupe", width: 120, height: 120 }), lx = loupe.getContext("2d");
   const wrap = h("div", { class: "cropwrap", style: `aspect-ratio:${C.w}/${C.h};width:min(100%, calc(66vh * ${C.w / C.h}));margin:0 auto` }, h("img", { src: C.url, alt: "Foto", draggable: "false" }), sv, loupe);
   const hs = C.quad.map((q, i) => {
     const el = h("div", { class: "handle", role: "slider", "aria-label": "Ecke " + (i + 1) }, h("i"));
     el.addEventListener("pointerdown", e => {
-      e.preventDefault(); el.setPointerCapture(e.pointerId); el.classList.add("on"); C.touched = true;
+      e.preventDefault(); el.setPointerCapture(e.pointerId); el.classList.add("on"); C.touched = true; setHint(); showLoupe(i, wrap.getBoundingClientRect());
       const move = ev => {
         const r = wrap.getBoundingClientRect();
         C.quad[i] = [Math.min(C.w, Math.max(0, (ev.clientX - r.left) / r.width * C.w)), Math.min(C.h, Math.max(0, (ev.clientY - r.top) / r.height * C.h))];
@@ -397,10 +397,17 @@ function vCrop() {
     loupe.style.top = (py > 170 ? py - 160 : py + 50) + "px";
   }
   function setDiag() { diagEl.replaceChildren(...(C.assist === "pending" ? [h("span", { class: "mspin" }), " KI sucht die Ränder …"] : [C.diag || ""])); }
-  C.refresh = () => { upd(); setDiag(); };
-  upd(); setDiag();
+  /* Rahmenfarbe und Hinweis: grün = sicher erkannt, gelb = bitte prüfen, nach eigenem Ziehen neutral */
+  function setHint() {
+    const st = C.touched ? "hand" : C.status === "sicher" ? "ok" : "check";
+    wrap.dataset.st = st;
+    hint.className = "crophint " + st;
+    hint.textContent = st === "ok" ? "Dokument erkannt" : st === "check" ? (C.status === "Rand" ? "Kein Rand erkannt – Ecken bitte prüfen" : "Ecken bitte prüfen") : "";
+  }
+  C.refresh = () => { upd(); setDiag(); setHint(); };
+  upd(); setDiag(); setHint();
   return [topbar("", backBtn(() => intake.closeCrop(), "Verwerfen")),
-    h("div", { class: "body" }, h("div", { class: "desc", style: "text-align:center" }, "Ziehe die vier Punkte an die Ecken des Dokuments."), wrap, diagEl),
+    h("div", { class: "body" }, h("div", { class: "desc", style: "text-align:center" }, "Ziehe die vier Punkte an die Ecken des Dokuments."), hint, wrap, diagEl),
     h("div", { class: "foot" }, h("button", { class: "btn", onclick: () => intake.applyCrop(false) }, "Übernehmen"), h("button", { class: "btn sec", onclick: () => intake.applyCrop(true) }, "Ganzes Foto"))];
 }
 

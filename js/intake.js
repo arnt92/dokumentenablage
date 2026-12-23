@@ -25,7 +25,7 @@ const page = async (canvas, q = 0.9) => { const blob = await toBlob(canvas, q); 
 async function startCrop(canvas, det, extra) {
   const blob = await toBlob(canvas, 0.9);
   if (S.crop) URL.revokeObjectURL(S.crop.url);
-  S.crop = { canvas, url: URL.createObjectURL(blob), quad: det.quad, w: canvas.width, h: canvas.height, diag: `Erkennung: ${det.method} (${det.info})`, ...extra };
+  S.crop = { canvas, url: URL.createObjectURL(blob), quad: det.quad, w: canvas.width, h: canvas.height, status: det.method, diag: `Erkennung: ${det.method} (${det.info})`, ...extra };
 }
 export async function takePhoto(file, target, back) {
   go("busy", "Foto wird ausgewertet …");
@@ -45,7 +45,7 @@ async function assist(C) {
   try {
     const { cropQuad } = await import("./ai.js");
     const q = await cropQuad(C.canvas, C.ctl.signal);
-    if (q && !C.touched) { C.quad = q; C.diag = "Erkennung: KI"; }
+    if (q && !C.touched) { C.quad = q; C.status = "unsicher"; C.diag = "Erkennung: KI"; }
   } catch { C.diag = "KI nicht verfügbar – Ecken bitte von Hand setzen"; }
   C.assist = null;
   if (S.crop === C && S.screen === "crop" && C.refresh) C.refresh();
