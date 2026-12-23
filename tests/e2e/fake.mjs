@@ -158,6 +158,8 @@ export async function open({ browser, url, drive, mobile = true, anthropic, stor
     const r = anthropic ? anthropic(req) : { status: 500, body: {} };
     return route.fulfill({ status: r.status, headers: { ...cors, "Content-Type": "application/json" }, body: JSON.stringify(r.body) });
   });
+  // Tests laufen immer mit leerer Vorbelegung, damit der Einrichtungs-Bildschirm geprüft wird.
+  await context.route("**/config.js", route => route.fulfill({ status: 200, contentType: "text/javascript", body: 'export default { clientId: "" };' }));
   await context.addInitScript(s => { if (!sessionStorage.getItem("seeded")) { for (const [k, v] of Object.entries(s)) localStorage.setItem("da_" + k, JSON.stringify(v)); sessionStorage.setItem("seeded", "1"); } }, storage);
   const page = await context.newPage();
   page.on("pageerror", e => state.errors.push(String(e)));
