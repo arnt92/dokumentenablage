@@ -1,6 +1,6 @@
 /* Service Worker: App-Hülle und Bibliotheken für den Betrieb ohne Netz.
    APP_VERSION und VENDOR_VERSION setzt "node tools/version.mjs". */
-const APP_VERSION = "4367e11921";
+const APP_VERSION = "78811f2f51";
 const VENDOR_VERSION = "13ebbd3b8d";
 const APP = "da-app-" + APP_VERSION, VENDOR = "da-vendor-" + VENDOR_VERSION;
 

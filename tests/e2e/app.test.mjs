@@ -323,3 +323,23 @@ test("Eingang: inhaltliches Duplikat wird übersprungen, markiert und nicht gel�
   assert.deepEqual(state.errors, []);
   await context.close();
 });
+
+test("Kontosperre: fremdes Konto wird abgewiesen, eigenes Konto darf", T, async () => {
+  const { createHash } = await import("node:crypto");
+  const hash = id => createHash("sha256").update("dokumentenablage:" + id).digest("hex");
+  // fremdes Konto
+  const fremd = sampleDrive(); fremd.meId = "fremdeskonto99";
+  const a = await start({ drive: fremd, allowedAccounts: [hash("eigeneskonto01")] });
+  await a.page.getByLabel("Client-ID", { exact: true }).fill(CLIENT_ID);
+  await a.page.getByRole("button", { name: "Speichern" }).click();
+  await a.page.getByRole("button", { name: "Bei Microsoft anmelden" }).click();
+  await a.page.getByText("Kein Zugriff: Diese App ist nur für ihren Besitzer freigegeben.").first().waitFor({ timeout: 30000 });
+  assert.equal(fremd.log.length, 0, "kein Zugriff auf Dateien");
+  await a.context.close();
+  // eigenes Konto
+  const eigen = sampleDrive(); eigen.meId = "eigeneskonto01";
+  const b = await start({ drive: eigen, allowedAccounts: [hash("eigeneskonto01")] });
+  await setupAndLogin(b.page);
+  assert.equal(await b.page.getByText("Kein Zugriff").count(), 0);
+  await b.context.close();
+});

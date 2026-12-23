@@ -219,7 +219,10 @@ async function trashInboxDup(d, existing) {
 export async function doLogin() {
   try {
     if (await login()) { toast("Angemeldet"); S.authError = ""; const { syncAll } = await import("./main.js"); syncAll(); render(); }
-  } catch (e) { toast("Anmeldung nicht geklappt: " + String(e.errorCode || e.message || e).slice(0, 80)); }
+  } catch (e) {
+    if (e && e.code === "forbidden") { S.authError = e.message; render(); }
+    toast("Anmeldung nicht geklappt: " + String(e.errorCode || e.message || e).slice(0, 80));
+  }
 }
 /* Fragen vorab, dann der Reihe nach ablegen. Neue Ordner nur nach Ja. */
 export async function putDocs(list) {

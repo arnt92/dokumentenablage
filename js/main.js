@@ -103,7 +103,7 @@ async function initWorker() {
   try { navigator.storage?.persist?.(); } catch {}
   if (clientId()) {
     try { await auth.initAuth(clientId()); }
-    catch (e) { S.authError = "Anmeldung nicht geklappt: " + String(e.errorCode || e.message || e).slice(0, 120); }
+    catch (e) { S.authError = e && e.code === "forbidden" ? e.message : "Anmeldung nicht geklappt: " + String(e.errorCode || e.message || e).slice(0, 120); }
     if (S.screen === "home") render();
   }
   syncAll();

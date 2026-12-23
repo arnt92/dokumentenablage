@@ -55,6 +55,7 @@ export class Drive {
     const send = (status, body) => route.fulfill({ status, headers: { ...cors, "Content-Type": "application/json" }, body: body === undefined ? "" : JSON.stringify(body) });
     const error = (status, code) => send(status, { error: { code, message: code } });
     if (method === "OPTIONS") return send(204);
+    if (url.pathname === "/v1.0/me") return send(200, { id: this.meId || "fakeowner0001" });
     if (url.hostname.endsWith("1drv.com")) return route.fulfill({ status: 200, headers: { ...cors, "Content-Type": "application/octet-stream" }, body: this.items.get(url.pathname.split("/").pop()).content });
     const path = decodeURIComponent(url.pathname).replace(/^\/v1\.0\/me\/drive\//, ""), body = req.postDataBuffer();
     this.log.push({ method, path, auth: req.headers().authorization || "" });
@@ -143,7 +144,7 @@ function loginMock(state) {
   };
 }
 
-export async function open({ browser, url, drive, mobile = true, anthropic, storage = {}, serviceWorkers = "block" }) {
+export async function open({ browser, url, drive, mobile = true, anthropic, storage = {}, serviceWorkers = "block", allowedAccounts = [] }) {
   const context = await browser.newContext({ ...(mobile ? devices["iPhone 14"] : { viewport: { width: 1200, height: 850 } }), locale: "de-DE", serviceWorkers });
   const state = { authorize: null, errors: [], ai: [] };
   await context.route("https://login.microsoftonline.com/**", loginMock(state));
@@ -159,7 +160,7 @@ export async function open({ browser, url, drive, mobile = true, anthropic, stor
     return route.fulfill({ status: r.status, headers: { ...cors, "Content-Type": "application/json" }, body: JSON.stringify(r.body) });
   });
   // Tests laufen immer mit leerer Vorbelegung, damit der Einrichtungs-Bildschirm geprüft wird.
-  await context.route("**/config.js", route => route.fulfill({ status: 200, contentType: "text/javascript", body: 'export default { clientId: "" };' }));
+  await context.route("**/config.js", route => route.fulfill({ status: 200, contentType: "text/javascript", body: `export default { clientId: "", allowedAccounts: ${JSON.stringify(allowedAccounts)} };` }));
   await context.addInitScript(s => { if (!sessionStorage.getItem("seeded")) { for (const [k, v] of Object.entries(s)) localStorage.setItem("da_" + k, JSON.stringify(v)); sessionStorage.setItem("seeded", "1"); } }, storage);
   const page = await context.newPage();
   page.on("pageerror", e => state.errors.push(String(e)));
