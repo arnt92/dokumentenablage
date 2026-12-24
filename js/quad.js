@@ -4,7 +4,9 @@
    der Mitte füllen, Papier-Masken nach Helligkeit/Farbe/Kantendichte mit Otsu, Hough-Linien auf Farbkanten),
    je Fläche konvexe Hülle -> Viereck. Jede Seite wird an den echten Kantenverlauf angepasst (Farbkontrast Papier ->
    Untergrund je Seite, robuste Geradenanpassung), dann bewertet (Kantenstütze, außen wirklich Untergrund, Form;
-   Bildrand zählt als Seite, wenn das Blatt dort anliegt). Ecken in Pixeln des Analysebilds: OL, OR, UR, UL. */
+   Bildrand zählt als Seite, wenn das Blatt dort anliegt; Farbton zählt auch ohne Helligkeitsunterschied). Liegt ein
+   gleich guter kleinerer Kandidat im besten und ist der Streifen dazwischen Untergrund, gewinnt der kleinere.
+   Ecken in Pixeln des Analysebilds: OL, OR, UR, UL. */
 export const ANALYSIS = 640;
 
 /* ---------- kleine Bildfilter ---------- */
@@ -138,7 +140,11 @@ function prepare(px, w, h, edges = true) {
     const lam = 0.5 * (xx + yy + Math.sqrt((xx - yy) * (xx - yy) + 4 * xy * xy)), m = Math.sqrt(lam), th = 0.5 * Math.atan2(2 * xy, xx - yy);
     mag[i] = m; gx[i] = m * Math.cos(th); gy[i] = m * Math.sin(th);
   }
-  return { w, h, L, S, R, Gc, B, Lg, ch, cg, gx, gy, mag };
+  // Farbton unabhängig von der Helligkeit (Rot-Blau, Grün-Magenta je Helligkeit): trägt die Kante, wenn Licht und Schatten
+  // den Helligkeitsunterschied umkehren (warmes Holz neben dem Blatt mal heller, mal dunkler als das Papier)
+  const cc = [new Float32Array(n), new Float32Array(n)];
+  for (let i = 0; i < n; i++) { const r = ch[0][i], g = ch[1][i], b = ch[2][i], k = 100 / ((r + g + b) / 3 + 10); cc[0][i] = (r - b) * k; cc[1][i] = (r + b - 2 * g) * 0.5 * k; }
+  return { w, h, L, S, R, Gc, B, Lg, ch, cg, gx, gy, mag, cc };
 }
 function bil(a, w, h, X, Y) {
   let x = X - 0.5, y = Y - 0.5; if (x < 0) x = 0; if (y < 0) y = 0; if (x > w - 1.001) x = w - 1.001; if (y > h - 1.001) y = h - 1.001;
@@ -396,9 +402,9 @@ function proj(A, q, only = -1) {
   let c = Math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]), u;
   if (c < 4) { u = [0.577, 0.577, 0.577]; c = Math.max(0, (d[0] + d[1] + d[2]) * 0.577); }   // kein klarer Unterschied: Helligkeit
   else u = d.map(v => v / c);
-  return { u, ub: u[0] * pout[0] + u[1] * pout[1] + u[2] * pout[2], c, ref: 0.45 * c };
+  return { u, ub: u[0] * pout[0] + u[1] * pout[1] + u[2] * pout[2], c, ref: 0.45 * c, pin, pout };
 }
-const pval = (A, P, x, y) => P.u[0] * bil(A.ch[0], A.w, A.h, x, y) + P.u[1] * bil(A.ch[1], A.w, A.h, x, y) + P.u[2] * bil(A.ch[2], A.w, A.h, x, y) - P.ub;
+const pval = (A, P, x, y) => { const ch = P.ch || A.ch; let s = -P.ub; for (let c = 0; c < ch.length; c++) s += P.u[c] * bil(ch[c], A.w, A.h, x, y); return s; };
 /* beste Kantenstelle quer zur Seite: nach außen Übergang Papier -> Untergrund, innen papierartig, außen nicht */
 function probe(A, bx, by, nx, ny, R, step, P) {
   const { w, h, cg } = A, u = P.u, Ds = []; let bi = -1, best = 0;
@@ -493,6 +499,19 @@ function localStep(A, p, dx, dy, nx, ny, t0 = 0.05, t1 = 0.95, Pref = null) {
   if (Pref && Pref.c > 6 && u[0] * Pref.u[0] + u[1] * Pref.u[1] + u[2] * Pref.u[2] < 0) return 0;   // Papier muss innen liegen
   return lineStep(A, { u, ub: u[0] * co[0] + u[1] * co[1] + u[2] * co[2], c: c / 0.3 * 0.6 }, p, dx, dy, nx, ny, t0, t1);
 }
+/* wie localStep, aber nur im Farbton (helligkeitsunabhängig): Papier innen, andersfarbiger Untergrund außen,
+   auch wo ein Lichtfleck den Untergrund heller macht als das Blatt */
+function chromaStep(A, p, dx, dy, nx, ny, t0 = 0.05, t1 = 0.95) {
+  const sc = Math.max(A.w, A.h) / ANALYSIS, ci = [0, 0], co = [0, 0], cc = A.cc;
+  for (let i = 0; i < 16; i++) {
+    const t = t0 + (t1 - t0) * i / 15, bx = p[0] + dx * t, by = p[1] + dy * t;
+    for (let c = 0; c < 2; c++) for (const o of [-2, -4]) ci[c] += bil(cc[c], A.w, A.h, bx + nx * o * sc, by + ny * o * sc) / 32;
+    for (let c = 0; c < 2; c++) for (const o of [6, 9, 14, 21]) co[c] += bil(cc[c], A.w, A.h, bx + nx * o * sc, by + ny * o * sc) / 64;
+  }
+  const d = [ci[0] - co[0], ci[1] - co[1]], c = Math.hypot(d[0], d[1]); if (c < 3) return 0;   // Farbton-Einheiten: Prozent der Helligkeit
+  const u = [d[0] / c, d[1] / c];
+  return lineStep(A, { ch: cc, u, ub: u[0] * co[0] + u[1] * co[1], c: c / 0.3 * 0.6 }, p, dx, dy, nx, ny, t0, t1);
+}
 /* feine Schattenlinie an der Blattkante (1-3 px dunkler als Papier und Untergrund), über die ganze Seite */
 function valleyStep(A, p, dx, dy, nx, ny) {
   const K = 48, d = [], sc = Math.max(A.w, A.h) / ANALYSIS, P = { u: [0.577, 0.577, 0.577], ub: 0 };
@@ -510,7 +529,7 @@ function valleyStep(A, p, dx, dy, nx, ny) {
    Länge am deutlichsten ist (Stufe, Farbton oder Schattenlinie); Ecken neu aus den Geraden */
 function edgeEvidence(A, p, r, P) {
   const dx = r[0] - p[0], dy = r[1] - p[1], len = Math.hypot(dx, dy) || 1, nx = dy / len, ny = -dx / len;
-  return Math.max(localStep(A, p, dx, dy, nx, ny, 0.05, 0.95, P), 0.8 * Math.max(0, 1 - P.c / 30) * valleyStep(A, p, dx, dy, nx, ny));
+  return Math.max(localStep(A, p, dx, dy, nx, ny, 0.05, 0.95, P), chromaStep(A, p, dx, dy, nx, ny), 0.8 * Math.max(0, 1 - P.c / 30) * valleyStep(A, p, dx, dy, nx, ny));
 }
 function snapWeak(A, q, R) {
   const { w, h } = A, lines = [];
@@ -559,7 +578,7 @@ function score(A, q) {
     if (b) { borders++; sides.push(0.8 * sup * (1 - innerEdge(A, q, k))); continue; }
     const fo = Math.min(1, farOk / K / 0.8);
     // schwache Kante: Stufe Papier -> Untergrund über die ganze Seitenlänge gemittelt (Vorzeichen-Konsistenz und t-Wert)
-    const L = Math.max(lineStep(A, P, p, dx, dy, nx, ny), localStep(A, p, dx, dy, nx, ny, 0.05, 0.95, P), 0.8 * Math.max(0, 1 - C / 30) * valleyStep(A, p, dx, dy, nx, ny));
+    const L = Math.max(lineStep(A, P, p, dx, dy, nx, ny), localStep(A, p, dx, dy, nx, ny, 0.05, 0.95, P), chromaStep(A, p, dx, dy, nx, ny), 0.8 * Math.max(0, 1 - C / 30) * valleyStep(A, p, dx, dy, nx, ny));
     sides.push(Math.max(sup * fo * Math.min(1, C / 20) ** 0.5, L * fo));
   }
   if (borders >= 3) return null;
@@ -584,6 +603,23 @@ function score(A, q) {
   return { conf, rank: conf * Math.pow(area, 0.15), mean, mn, C, area, borders, sides };
 }
 
+const inside = (q, Q) => q.every(p => { for (let k = 0; k < 4; k++) { const a = Q[k], b = Q[(k + 1) % 4]; if ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) < -2 * Math.hypot(b[0] - a[0], b[1] - a[1])) return false; } return true; });
+/* Streifen zwischen großem Viereck Q und kleinerem q: Farbe (Median) näher am Untergrund außerhalb von Q als am Papier in q? */
+function bandIsBackground(A, Q, q) {
+  const { w, h, ch } = A, st = Math.max(2, Math.round(Math.max(w, h) / 90)), band = [[], [], []];
+  const dist = (p, P) => { let m = Infinity; for (let k = 0; k < 4; k++) { const a = P[k], b = P[(k + 1) % 4], dx = b[0] - a[0], dy = b[1] - a[1]; m = Math.min(m, (dx * (p[1] - a[1]) - dy * (p[0] - a[0])) / (Math.hypot(dx, dy) || 1)); } return m; };   // >0 innen
+  const m = 0.006 * Math.max(w, h);
+  for (let y = st / 2; y < h; y += st) for (let x = st / 2; x < w; x += st) {
+    const p = [x, y]; if (dist(p, Q) > m && dist(p, q) < -m) for (let c = 0; c < 3; c++) band[c].push(bil(ch[c], w, h, x, y));
+  }
+  if (band[0].length < 30) return false;
+  const PQ = proj(A, Q), mb = band.map(median), po = PQ.pout, pi = proj(A, q).pin;
+  if (PQ.c < 30) return false;   // heller Grund: Farbe trennt Papier und Untergrund nicht sicher genug
+  const dOut = Math.hypot(...mb.map((v, c) => v - po[c])), dIn = Math.hypot(...mb.map((v, c) => v - pi[c]));
+  const chr = v => { const k = 100 / ((v[0] + v[1] + v[2]) / 3 + 10); return [(v[0] - v[2]) * k, (v[0] + v[2] - 2 * v[1]) * 0.5 * k]; };   // wie A.cc
+  const cb = chr(mb), co = chr(po), ci = chr(pi), cOut = Math.hypot(cb[0] - co[0], cb[1] - co[1]), cIn = Math.hypot(cb[0] - ci[0], cb[1] - ci[1]);
+  return dIn > 0.5 * PQ.c && (dOut < 0.5 * dIn || (cIn > 8 && cOut < 0.3 * cIn));   // Farbton hilft bei Lichtreflex auf dem Streifen
+}
 /* Hauptfunktion: RGBA-Pixel des Analysebilds -> { quad, conf, src, info } oder quad null */
 function half(px, w, h) {
   const w2 = w >> 1, h2 = h >> 1, o = new Uint8ClampedArray(w2 * h2 * 4);
@@ -626,7 +662,14 @@ export function findQuad(px, w, h) {
     const q = snapWeak(A, d.q, Math.round(0.04 * Math.max(A.w, A.h))), s = q && convexQuad(q) ? score(A, q) : null;
     if (s && s.conf > d.conf) done.push({ ...s, q, src: d.src });
   }
-  const best = done.reduce((a, b) => (!a || b.rank > a.rank ? b : a), null);
+  let best = done.reduce((a, b) => (!a || b.rank > a.rank ? b : a), null);
+  // Untergrund mitgenommen? Liegt ein guter kleinerer Kandidat im besten und sieht der Streifen dazwischen wie der
+  // Untergrund aus (nicht wie das Papier), ist der kleinere das Blatt (z. B. Tischplatte bis zur Tischkante)
+  for (let it = 0; best && it < 2; it++) {
+    const inner = done.filter(d => d !== best && d.conf >= Math.max(0.6, 0.85 * best.conf) && d.area < 0.97 * best.area && inside(d.q, best.q) && bandIsBackground(A, best.q, d.q));
+    if (!inner.length) break;
+    best = inner.reduce((a, b) => (b.rank > a.rank ? b : a));
+  }
   T.push(performance.now());
   const ms = T.slice(1).map((t, i) => Math.round(t - T[i])).join("/");
   if (!best) return { quad: null, conf: 0, src: "", info: `${cands.length} Kandidaten, keiner passt (${ms} ms)` };

@@ -24,6 +24,12 @@ const BG = {
   weissglatt: (x, y, r) => [241, 241, 243].map(v => v * (0.99 + 0.02 * r)),
   laken: (x, y, r) => [250, 250, 251].map(v => v * (0.985 + 0.015 * r - 0.03 * Math.abs(Math.sin(x / 40 + y / 90)) ** 8)),
   matratze: (x, y, r) => { const c = (x % 6 < 3.5) && ((y + (Math.floor(x / 6) % 2) * 3) % 6 < 3.5); const v = 190 * (0.8 + (c ? 0.17 : 0) + 0.1 * r); return [v, v, v * 0.98]; },
+  // helles Holz bei warmem Kunstlicht, Lichtreflex rechts neben dem Blatt (Holz dort heller als das Papier), unten Tischkante
+  holzhell: (x, y, r) => {
+    if (y > 575 + 0.02 * x) return [40, 38, 36].map(v => v * (0.95 + 0.1 * r));
+    const g = 0.9 + 0.07 * Math.sin(y / 2.5 + 3 * Math.sin(x / 70)) + 0.05 * Math.sin(y / 11 + x / 300) + 0.06 * r;
+    return [176, 154, 124].map(v => v * g * (1 + 0.6 * Math.exp(-((x - 445) ** 2 / 1500 + (y - 330) ** 2 / 30000))));
+  },
 };
 function photo({ w = 640, h = 480, bg, quad, paper = [246, 246, 242], light = 0.25, finger = false, shadow = 0, seed = 1 }) {
   const R = rng(seed), px = new Uint8ClampedArray(w * h * 4), inv = homography(quad);
@@ -74,6 +80,13 @@ check("heller Steppstoff, bläuliches Papier (iPhone-Problemfoto)", { bg: "matra
 // Weiß auf Weiß: Papier 247, Tisch 241 bzw. Laken heller als das Papier, Kante nur als Schatten oder Farbton
 check("weißes Blatt auf weißem Tisch, Schatten nur rechts", { bg: "weissglatt", quad: [[150, 40], [470, 52], [480, 450], [140, 440]], paper: [248, 247, 243], light: 0.1, shadow: 0.06, seed: 10 });
 check("bläuliches Blatt auf hellerem weißem Laken", { bg: "laken", quad: [[140, 30], [480, 36], [490, 452], [130, 446]], paper: [238, 241, 250], light: 0.1, shadow: 0.04, seed: 11 });
+// echte Abendfotos: Untergrund neben dem Blatt mal heller, mal dunkler (nur der Farbton trennt), Tischplatte bis zur Kante darf nicht mitgenommen werden
+test("warmes Holz mit Lichtreflex und Tischkante: Blatt sicher erkannt", () => {
+  const quad = [[120, 90], [400, 84], [430, 540], [90, 552]], img = photo({ w: 480, h: 640, bg: "holzhell", quad, paper: [200, 192, 180], light: 0.1, seed: 12 });
+  const r = findQuad(img.px, img.w, img.h), err = Math.max(...quad.map((p, i) => Math.hypot(p[0] - r.quad[i][0], p[1] - r.quad[i][1]))) / Math.hypot(480, 640);
+  assert.ok(err <= 0.02, `Ecken ${(err * 100).toFixed(1)} % daneben (${r.info}): ${JSON.stringify(r.quad.map(p => p.map(Math.round)))}`);
+  assert.ok(r.conf >= 0.7, "nicht sicher: " + r.info);
+});
 // Blatt unten abgeschnitten: der Bildrand wird zur Seite
 check("Blatt unten abgeschnitten", { bg: "holz", quad: [[190, 60], [450, 70], [462, 560], [178, 552]], seed: 7 },
   [[190, 60], [450, 70], [450 + (462 - 450) * (480 - 70) / (560 - 70), 480], [190 - (190 - 178) * (480 - 60) / (552 - 60), 480]]);
