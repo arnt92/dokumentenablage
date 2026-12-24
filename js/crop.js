@@ -9,6 +9,13 @@ export function scaled(img, maxEdge) {
   const x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0, c.width, c.height);
   return c;
 }
+/* 90° im Uhrzeigersinn drehen (Bild oder Canvas) */
+export function rotate90(src) {
+  const w = src.naturalWidth || src.width, hh = src.naturalHeight || src.height;
+  const c = document.createElement("canvas"); c.width = hh; c.height = w;
+  const x = c.getContext("2d"); x.translate(hh, 0); x.rotate(Math.PI / 2); x.drawImage(src, 0, 0);
+  return c;
+}
 /* Leichte Scan-Optik: Schwarz- und Weißpunkt aus dem Histogramm dehnen, Mitten etwas aufhellen. */
 export function enhance(c) {
   const x = c.getContext("2d"), d = x.getImageData(0, 0, c.width, c.height), p = d.data, hist = new Uint32Array(256);

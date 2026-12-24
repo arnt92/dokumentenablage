@@ -1,7 +1,7 @@
 /* Nur erfundene Musterdaten. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { classify, detectDate, detectArt, scoreSenders, confidence, learn, suggestFeatures, findIbans, findFirm, findNumbers, findDomains, emptyRegeln, mergeRegeln, normalizeRegeln, fold, hasWord, confuse } from "../../js/rules.js";
+import { classify, detectDate, detectArt, scoreSenders, confidence, learn, suggestFeatures, findIbans, findFirm, findNumbers, findDomains, emptyRegeln, mergeRegeln, normalizeRegeln, fold, hasWord, confuse, senderFolder } from "../../js/rules.js";
 import { buildName, cleanName, namePart, safeName, numbered, metaMatch, shortFirm } from "../../js/names.js";
 
 const NOW = "2026-06-30";
@@ -183,4 +183,20 @@ test("Unvollständige regeln.json wird ergänzt", () => {
   assert.equal(r.absender[0].id, "a-nur-name");
   assert.deepEqual(r.absender[0].erkennung.iban, []);
   assert.deepEqual(normalizeRegeln(null).absender, []);
+});
+
+test("Absender von Hand geändert: Zielordner folgt (Regel > vorhandener Ordner > neuer Ordner im Bereich), von Hand gewählter Ordner bleibt", () => {
+  const paths = ["03_Finanzen", "03_Finanzen/Musterbank", "06_Wohnen", "06_Wohnen/Musterwerke", "06_Wohnen/Stadtwerke Nord", "01_Gesundheit/Arzt"];
+  const base = { vorher: "Musterwerke", pfad: ["06_Wohnen", "Musterwerke"], paths };
+  const r = normalizeRegeln({ absender: [{ name: "Musterwerke", ordner: "06_Wohnen/Musterwerke" }, { name: "Musterbank", ordner: "03_Finanzen/Musterbank" }] });
+  assert.deepEqual(senderFolder(r, { ...base, absender: "Musterbank" }), ["03_Finanzen", "Musterbank"], "Regel");
+  assert.deepEqual(senderFolder(r, { ...base, absender: "Stadtwerke Nord GmbH" }), ["06_Wohnen", "Stadtwerke Nord"], "vorhandener Ordner im Bereich");
+  assert.deepEqual(senderFolder(r, { ...base, absender: "Stadtwerke Süd / Abt. 3" }), ["06_Wohnen", "Stadtwerke Süd Abt. 3"], "neuer Absenderordner statt Ordner des alten Absenders");
+  assert.deepEqual(senderFolder(r, { ...base, absender: "Neu", itemPath: "01_Gesundheit/Arzt" }), ["01_Gesundheit", "Arzt"], "gewählter Ordner aus der Liste");
+  assert.equal(senderFolder(r, { ...base, absender: "Stadtwerke Süd", pfadManuell: true }), null, "von Hand gewählter Ordner hat Vorrang");
+  assert.equal(senderFolder(r, { ...base, absender: "Musterbank", pfadManuell: true }), null, "auch vor einer Regel");
+  assert.equal(senderFolder(r, { ...base, absender: "Musterwerke Energie GmbH", vorher: "Musterwerke Energie GmbH" }), null);
+  assert.equal(senderFolder(r, { absender: "Praxis Neu", vorher: "Dr. Alt", pfad: ["01_Gesundheit", "Arzt"], paths }), null, "Sammelordner (kein Absenderordner) bleibt");
+  assert.deepEqual(senderFolder(r, { absender: "Praxis Neu", vorher: "", pfad: ["01_Gesundheit"], paths }), ["01_Gesundheit", "Praxis Neu"]);
+  assert.equal(senderFolder(r, { absender: "Wer auch immer", vorher: "", pfad: ["_Eingang"], paths }), null, "ohne Bereich kein Vorschlag");
 });

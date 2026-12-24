@@ -34,7 +34,7 @@ export const I = {
   chev: '<path d="M9 6l6 6-6 6"/>', back: '<path d="M15 6l-6 6 6 6"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
   up: '<path d="M12 16V4M7 9l5-5 5 5M5 20h14"/>',
-  x: '<path d="M6 6l12 12M18 6L6 18"/>', edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
+  x: '<path d="M6 6l12 12M18 6L6 18"/>', rot: '<path d="M20 11a8 8 0 1 1-2.3-5.6"/><path d="M20 4v5h-5"/>', trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>', edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
   scan: '<path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M7 12h10"/>'
 };
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -60,10 +60,11 @@ export function sheet({ title, text, ok, alt, altLink, input, value }) {
     o._close = close; document.body.append(o); setTimeout(() => (inp || o.querySelector(".btn")).focus(), 50);
   });
 }
-export function toast(text, undo) {
+/* Mit „Rückgängig“ bleibt die Meldung 12 s stehen, damit man sie in Ruhe antippen kann */
+export function toast(text, undo, ms = undo ? 12000 : 4500) {
   document.querySelectorAll(".toast").forEach(t => t.remove());
   const t = h("div", { class: "toast", role: "status" }, h("span", {}, text), undo ? h("button", { onclick: () => { undo(); t.remove(); } }, "Rückgängig") : null);
-  document.body.append(t); setTimeout(() => t.remove(), 4500);
+  document.body.append(t); setTimeout(() => t.remove(), ms);
 }
 /* Kurze Bestätigung oben, verdeckt keine Knöpfe */
 export function notice(text) {

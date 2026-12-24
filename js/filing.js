@@ -3,7 +3,7 @@ import { S, go, render, sheet, toast, sleep } from "./ui.js";
 import * as store from "./store.js";
 import * as graph from "./graph.js";
 import * as fi from "./fileindex.js";
-import { signedIn, login, AuthNeeded } from "./auth.js";
+import { signedIn, expired, login, AuthNeeded } from "./auth.js";
 import { ls, rootPath } from "./settings.js";
 import { quickXorOfBlob, sha256 } from "./hash.js";
 import { safeName, cleanName, normName } from "./names.js";
@@ -14,7 +14,7 @@ import { findContentDup, dupCard } from "./dupcheck.js";
 import { extOf, loadEingang, dropDoc } from "./intake.js";
 
 export function errText(e) {
-  if (e?.code === "auth") return "Nicht bei Microsoft angemeldet. Bitte anmelden und noch einmal versuchen.";
+  if (e?.code === "auth") return expired() ? "Anmeldung abgelaufen. Bitte „Neu anmelden“ tippen und danach „Nochmal“." : "Nicht bei Microsoft angemeldet. Bitte anmelden und noch einmal versuchen.";
   if (e?.code === "noRoot") return e.message;
   if (e?.code === "offline" || !navigator.onLine) return "Keine Internetverbindung. Das Dokument bleibt im Stapel.";
   if (e?.code === "timeout") return "OneDrive hat zu lange nicht geantwortet. Bitte noch einmal versuchen.";
@@ -109,6 +109,8 @@ async function uploadDoc(d) {
     let blob, wanted;
     if (d.src === "eingang") {
       if (R.pfad[0] === EINGANG) { d.status = "stay"; d.err = null; d.doneInfo = { pfad: R.pfad, name: d.origName }; return; }
+      S.busyText = S.batchLabel + "Prüfe, ob die Datei noch im Eingang liegt …"; render();
+      if (!await inboxFresh(d)) return gone(d);
       blob = d.file;
     } else if (d.kind === "pdf") blob = d.file;
     else { S.busyText = S.batchLabel + "PDF wird erstellt …"; render(); blob = d.pdfBlob = d.pdfBlob && d.err ? d.pdfBlob : await buildPdf(d.pages); }
@@ -126,7 +128,9 @@ async function uploadDoc(d) {
       return;
     }
     if (dup.kind === "ask") {
-      if (await askDup(dup.file) !== "alt") {
+      const a = await askDup(dup.file);
+      if (!a) return cancelled(d);   // Abbrechen: nichts verwerfen
+      if (a !== "alt") {
         if (d.src === "eingang") { d.status = "stay"; d.doneInfo = { pfad: R.pfad, name: d.origName, note: "Wahrscheinlich schon vorhanden. Die Datei bleibt im Eingang." }; }
         else markDup(d, dup.file, `Schon vorhanden in „${dup.file.path}“ – übersprungen`);
         return;
@@ -139,15 +143,24 @@ async function uploadDoc(d) {
         const choice = await askContentDup(d, hit);
         if (hit.thumb) URL.revokeObjectURL(hit.thumb);
         if (choice === "skip") return skipDup(d, hit);
-        if (!choice) { d.status = "fail"; d.err = "Abgebrochen – nicht abgelegt. Das Dokument bleibt im Stapel."; d.errRaw = null; return; }
+        if (!choice) return cancelled(d);
         if (choice === "replace") replace = hit.file; else note = "Trotzdem abgelegt";
       }
     }
+    let live = null;
+    if (d.src === "eingang" && !(live = await inboxFresh(d))) return gone(d);   // unmittelbar vor dem Verschieben noch einmal
     const target = await ensureFolders(R.pfad);
     S.busyText = S.batchLabel + (d.src === "eingang" ? "Wird verschoben …" : "Wird in OneDrive abgelegt …"); render();
-    let item = d.src === "eingang"
-      ? await graph.move(d.eid, target, wanted)
-      : await graph.upload(target, wanted, blob, { onRetry: () => { S.busyText = S.batchLabel + "Neuer Versuch …"; render(); } });
+    let item;
+    if (d.src === "eingang") {
+      try { item = await graph.move(d.eid, target, wanted, live.eTag); }   // nur, wenn die Datei seither unverändert ist
+      catch (e) {
+        if (e?.status !== 412 && e?.status !== 404) throw e;
+        const now = await graph.item(d.eid);   // Antwort verloren, aber schon verschoben?
+        if (!now || now.parentReference?.id !== target || normName(now.name) !== normName(wanted)) return gone(d);
+        item = now;
+      }
+    } else item = await graph.upload(target, wanted, blob, { onRetry: () => { S.busyText = S.batchLabel + "Neuer Versuch …"; render(); } });
     store.indexPut(item, target);
     if (replace) ({ item, note } = await removeReplaced(replace, item, target, wanted));
     if (item.name !== wanted && !replace) note = (note ? note + " als " + item.name : "Gleicher Name, anderer Inhalt – als " + item.name + " abgelegt");
@@ -155,6 +168,25 @@ async function uploadDoc(d) {
     done(d, item, note);
   } catch (e) { d.status = "fail"; d.err = errText(e); d.errRaw = errRaw(e); d.needsLogin = e?.code === "auth"; }
   finally { persist({ ...d, pdfBlob: undefined }); }
+}
+function cancelled(d) { d.status = "fail"; d.err = "Abgebrochen – nicht abgelegt. Das Dokument bleibt im Stapel."; d.errRaw = null; d.needsLogin = false; }
+/* Liegt die Datei noch unverändert im Eingang? Immer frisch aus OneDrive, nie aus dem Stapel geglaubt.
+   Liefert die aktuelle Datei (mit eTag) oder null. */
+async function inboxFresh(d) {
+  const live = await graph.item(d.eid);
+  if (!live || live.deleted || !live.file) return null;
+  const inbox = d.eparent || S.eingang?.id || (await folderByPath([EINGANG]))?.id;
+  if (!inbox || live.parentReference?.id !== inbox) return null;
+  if (d.size != null && live.size !== d.size) return null;
+  if (d.ctag && live.cTag) { if (live.cTag !== d.ctag) return null; }
+  else if (d.emod && live.lastModifiedDateTime && live.lastModifiedDateTime !== d.emod) return null;
+  return live;
+}
+/* Nicht mehr im Eingang: nichts anfassen, nur aus dem Stapel nehmen */
+function gone(d) {
+  unmarkInbox(d.eid);
+  d.status = "gone"; d.err = null; d.errRaw = null;
+  d.doneInfo = { pfad: d.res.pfad, name: d.origName, note: "Die Datei liegt nicht mehr im Eingang (inzwischen anderswo einsortiert, geändert oder gelöscht). Es wurde nichts verändert." };
 }
 /* Hinweiskarte; "Ersetzen" und "Verwerfen" werden noch einmal nachgefragt */
 async function askContentDup(d, hit) {
@@ -217,19 +249,24 @@ async function trashInboxDup(d, existing) {
 }
 
 export async function doLogin() {
+  /* iPhone: Anmeldung per Weiterleitung lädt die App neu. Danach geht es in der Zusammenfassung weiter („Nochmal“). */
+  try { if (S.screen === "summary") sessionStorage.setItem("da_resume", JSON.stringify({ screen: "summary", ids: S.sumIds })); } catch {}
   try {
-    if (await login()) { toast("Angemeldet"); S.authError = ""; const { syncAll } = await import("./main.js"); syncAll(); render(); }
+    if (await login()) { sessionStorage.removeItem("da_resume"); toast("Angemeldet"); S.authError = ""; const { syncAll } = await import("./main.js"); syncAll(); render(); }
   } catch (e) {
+    sessionStorage.removeItem("da_resume");
     if (e && e.code === "forbidden") { S.authError = e.message; render(); }
     toast("Anmeldung nicht geklappt: " + String(e.errorCode || e.message || e).slice(0, 80));
   }
 }
 /* Fragen vorab, dann der Reihe nach ablegen. Neue Ordner nur nach Ja. */
 export async function putDocs(list) {
-  const todo = list.filter(d => d.res && d.status !== "done" && d.status !== "dup"); if (!todo.length) return;
+  const todo = list.filter(d => d.res && !["done", "dup", "gone"].includes(d.status)); if (!todo.length) return;
   if (!navigator.onLine) { toast("Keine Internetverbindung. Die Dokumente bleiben im Stapel."); return; }
   if (!signedIn()) {
-    if (await sheet({ title: "Nicht angemeldet", text: "Zum Ablegen bitte bei Microsoft anmelden. Der Stapel bleibt erhalten.", ok: "Anmelden" }) === "ok") await doLogin();
+    const sh = expired() ? { title: "Anmeldung abgelaufen", text: "Zum Ablegen bitte neu bei Microsoft anmelden. Der Stapel bleibt erhalten.", ok: "Neu anmelden" }
+      : { title: "Nicht angemeldet", text: "Zum Ablegen bitte bei Microsoft anmelden. Der Stapel bleibt erhalten.", ok: "Anmelden" };
+    if (await sheet(sh) === "ok") await doLogin();
     return;
   }
   const allowed = new Set();
@@ -265,6 +302,7 @@ export async function putDocs(list) {
   }
   S.batchLabel = ""; S.sumIds = todo.map(d => d.id); go("summary");
 }
+export const FINISHED = ["done", "stay", "dup", "gone"];
 export function leaveSummary() {
-  S.docs.filter(d => ["done", "stay", "dup"].includes(d.status)).forEach(dropDoc); S.crop = null; go("home"); loadEingang();
+  S.docs.filter(d => FINISHED.includes(d.status)).forEach(dropDoc); S.crop = null; go("home"); loadEingang();
 }

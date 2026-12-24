@@ -6,7 +6,7 @@ laufen auf deinem Gerät.
 
 ## Was die App kann
 
-- Dokumente fotografieren (Ränder werden erkannt, Ecken verschiebbar) oder Bilder und PDF hochladen
+- Dokumente fotografieren (Ränder werden erkannt, Ecken verschiebbar, Foto und einzelne Seiten drehbar) oder Bilder und PDF hochladen
 - mehrere Dokumente im Stapel sammeln, auch ohne Netz, und später ablegen
 - Texterkennung auf dem Gerät (Deutsch); PDFs mit Textebene werden direkt gelesen
 - Absender, Dokumentart, Datum und Zielordner vorschlagen und aus deinen Bestätigungen lernen
@@ -18,7 +18,7 @@ laufen auf deinem Gerät.
   Datum im Namen werden verglichen; bei Verdacht wählst du „Nicht ablegen“, „Trotzdem ablegen“ oder
   „Vorhandene ersetzen“
 - „Eingang sortieren“: Dateien aus `_Eingang` umbenennen und verschieben; byte-gleiche Doppelte wandern in den
-  OneDrive-Papierkorb
+  OneDrive-Papierkorb. Liegt eine Datei inzwischen nicht mehr unverändert im Eingang, wird sie nicht angefasst
 - freiwillig: Vorschläge zusätzlich von der Claude API
 
 Voraussetzung: ein persönliches Microsoft-Konto, iOS 16.4 oder neuer bzw. ein aktueller Browser.

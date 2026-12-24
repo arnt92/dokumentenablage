@@ -1,6 +1,6 @@
 /* Dokumente in den Stapel holen (Kamera, Dateien, _Eingang) und auswerten. */
 import { S, go, render, sheet, toast, notice, sleep, pl } from "./ui.js";
-import { loadImg, scaled, toBlob, detectQuad, warpQuad, enhance, polyArea, MAX_EDGE } from "./crop.js";
+import { loadImg, scaled, toBlob, detectQuad, warpQuad, enhance, polyArea, rotate90, MAX_EDGE } from "./crop.js";
 import { renderPdf, pdfText } from "./pdfutil.js";
 import { recognize } from "./ocr.js";
 import { classify, EINGANG } from "./rules.js";
@@ -49,6 +49,29 @@ async function assist(C) {
   } catch { C.diag = "KI nicht verfügbar – Ecken bitte von Hand setzen"; }
   C.assist = null;
   if (S.crop === C && S.screen === "crop" && C.refresh) C.refresh();
+}
+/* Zuschnitt: Foto 90° im Uhrzeigersinn drehen, danach Ränder neu suchen */
+export async function rotateCrop() {
+  const C = S.crop; if (!C || C.rotating) return;
+  C.rotating = true;
+  try {
+    if (C.ctl) C.ctl.abort();
+    const c = rotate90(C.canvas), det = detectQuad(c), blob = await toBlob(c, 0.9);
+    if (S.crop !== C) return;
+    URL.revokeObjectURL(C.url);
+    Object.assign(C, { canvas: c, url: URL.createObjectURL(blob), quad: det.quad, w: c.width, h: c.height, status: det.method, diag: `Erkennung: ${det.method} (${det.info})`, touched: false, assist: null, ctl: null, turns: ((C.turns || 0) + 1) % 4 });
+    if (det.method === "Rand") assist(C);
+  } catch { toast("Das Foto konnte nicht gedreht werden."); }
+  finally { C.rotating = false; }
+  if (S.crop === C && S.screen === "crop") render();
+}
+/* Seite eines Scans 90° im Uhrzeigersinn drehen; wird so abgelegt */
+export async function rotatePage(d, i) {
+  const p = d.pages[i]; if (!p || d.kind !== "scan") return;
+  const np = await page(rotate90(await loadImg(p.blob)));
+  const at = d.pages.indexOf(p); if (at < 0) { URL.revokeObjectURL(np.url); return; }
+  d.pages.splice(at, 1, np); URL.revokeObjectURL(p.url);
+  invalidate(d); persist(d);
 }
 /* Wohin das Foto im Zuschnitt geht */
 export function cropTarget(C) {
@@ -148,7 +171,8 @@ async function importFile(f) {
   const isPdf = /\.pdf$/i.test(f.name), ext = isPdf ? ".pdf" : (f.name.match(EXT_IMG) || [""])[0].toLowerCase();
   const raw = await graph.download(f.id);
   const file = isPdf ? raw.slice(0, raw.size, "application/pdf") : raw;
-  const base = { kind: "eingang", src: "eingang", eid: f.id, size: f.size, ext, etype: isPdf ? "pdf" : "image", file, origName: f.name };
+  /* Stand beim Einlesen: vor dem Verschieben wird geprüft, ob die Datei noch genau so im Eingang liegt */
+  const base = { kind: "eingang", src: "eingang", eid: f.id, size: f.size, etag: f.eTag || "", ctag: f.cTag || "", emod: f.lastModifiedDateTime || "", eparent: f.parentReference?.id || S.eingang?.id || "", ext, etype: isPdf ? "pdf" : "image", file, origName: f.name };
   if (isPdf) { const r = await renderPdf(file, 4, 1300); return newDoc({ ...base, numPages: r.numPages, pages: r.pages }); }
   return newDoc({ ...base, pages: [await page(scaled(await loadImg(file), MAX_EDGE))] });
 }

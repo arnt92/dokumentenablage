@@ -46,7 +46,7 @@ export class Drive {
   meta(i) {
     const base = { id: i.id, name: i.name, eTag: `"${i.id},${i.v}"`, parentReference: { id: i.parent } };
     if (i.folder) return { ...base, folder: {}, size: 0 };
-    return { ...base, size: i.content.length, file: { hashes: { quickXorHash: quickXor(i.content) } }, webUrl: "https://onedrive.live.com/x/" + i.id, "@microsoft.graph.downloadUrl": "https://public.test.1drv.com/dl/" + i.id };
+    return { ...base, size: i.content.length, cTag: `"c:${i.id},${quickXor(i.content)}"`, file: { hashes: { quickXorHash: quickXor(i.content) } }, webUrl: "https://onedrive.live.com/x/" + i.id, "@microsoft.graph.downloadUrl": "https://public.test.1drv.com/dl/" + i.id };
   }
 
   async handle(route) {
@@ -55,6 +55,8 @@ export class Drive {
     const send = (status, body) => route.fulfill({ status, headers: { ...cors, "Content-Type": "application/json" }, body: body === undefined ? "" : JSON.stringify(body) });
     const error = (status, code) => send(status, { error: { code, message: code } });
     if (method === "OPTIONS") return send(204);
+    if (this.badAuth && req.headers().authorization === this.badAuth) return error(401, "InvalidAuthenticationToken");   // Anmeldung abgelaufen
+    if (this.onRequest) await this.onRequest({ method, url });   // Testhaken: z. B. Datei kurz vor dem Verschieben ändern
     if (url.pathname === "/v1.0/me") return send(200, { id: this.meId || "fakeowner0001" });
     if (url.hostname.endsWith("1drv.com")) return route.fulfill({ status: 200, headers: { ...cors, "Content-Type": "application/octet-stream" }, body: this.items.get(url.pathname.split("/").pop()).content });
     const path = decodeURIComponent(url.pathname).replace(/^\/v1\.0\/me\/drive\//, ""), body = req.postDataBuffer();
@@ -109,6 +111,8 @@ export class Drive {
       const it = this.items.get(m[1]); if (!it) return error(404, "itemNotFound");
       if (method === "DELETE") { this.items.delete(it.id); return send(204); }
       if (method === "PATCH") {
+        const im = req.headers()["if-match"];
+        if (im && im !== `"${it.id},${it.v}"`) return error(412, "resourceModified");
         const p = req.postDataJSON(), dest = this.items.get(p.parentReference.id), clash = this.child(dest, p.name);
         if (clash && clash !== it) return error(409, "nameAlreadyExists");
         it.parent = dest.id; it.name = p.name; it.v++; return send(200, this.meta(it));
@@ -131,14 +135,21 @@ function loginMock(state) {
     if (url.pathname.includes("/discovery/instance")) return json({ tenant_discovery_endpoint: base + "/v2.0/.well-known/openid-configuration", metadata: [] });
     if (url.pathname.endsWith("/authorize")) {
       const q = url.searchParams;
+      if (state.expired && q.get("prompt") === "none") {   // abgelaufen: stille Anmeldung im Rahmen scheitert
+        const t = q.get("redirect_uri") + "#" + new URLSearchParams({ error: "login_required", error_description: "AADSTS50058", state: q.get("state") });
+        return route.fulfill({ status: 200, contentType: "text/html", body: `<script>location.replace(${JSON.stringify(t)})</script>` });
+      }
       state.authorize = Object.fromEntries(q);
       const target = q.get("redirect_uri") + "#" + new URLSearchParams({ code: "testcode", state: q.get("state"), client_info: b64({ uid: "uid1", utid: tid }) });
       return route.fulfill({ status: 200, contentType: "text/html", body: `<script>location.replace(${JSON.stringify(target)})</script>` });
     }
     if (url.pathname.endsWith("/token")) {
+      const grant = new URLSearchParams(route.request().postData() || "").get("grant_type");
+      if (state.expired && grant === "refresh_token") return route.fulfill({ status: 400, headers: { ...cors, "Content-Type": "application/json" }, body: JSON.stringify({ error: "invalid_grant", error_description: "AADSTS700084: The refresh token was issued to a single page app (SPA), and therefore has a fixed, limited lifetime", error_codes: [700084] }) });
+      if (state.expired && grant === "authorization_code") { state.expired = false; state.gen = (state.gen || 0) + 1; }
       const now = Math.floor(Date.now() / 1000);
       const id = b64({ alg: "none" }) + "." + b64({ aud: CLIENT_ID, iss: `https://login.microsoftonline.com/${tid}/v2.0`, iat: now, nbf: now, exp: now + 3600, sub: "s", oid: "o", tid, ver: "2.0", preferred_username: "muster@example.com", name: "Muster", nonce: state.authorize.nonce }) + ".x";
-      return json({ token_type: "Bearer", scope: "Files.ReadWrite User.Read openid profile", expires_in: 3600, ext_expires_in: 3600, access_token: "testtoken", refresh_token: "testrefresh", id_token: id, client_info: b64({ uid: "uid1", utid: tid }) });
+      return json({ token_type: "Bearer", scope: "Files.ReadWrite User.Read openid profile", expires_in: 3600, ext_expires_in: 3600, access_token: "testtoken" + (state.gen || ""), refresh_token: "testrefresh", id_token: id, client_info: b64({ uid: "uid1", utid: tid }) });
     }
     return route.fulfill({ status: 404 });
   };
@@ -146,7 +157,9 @@ function loginMock(state) {
 
 export async function open({ browser, url, drive, mobile = true, anthropic, storage = {}, serviceWorkers = "block", allowedAccounts = [] }) {
   const context = await browser.newContext({ ...(mobile ? devices["iPhone 14"] : { viewport: { width: 1200, height: 850 } }), locale: "de-DE", serviceWorkers });
-  const state = { authorize: null, errors: [], ai: [] };
+  const state = { authorize: null, errors: [], ai: [], expired: false, gen: 0 };
+  /* Anmeldung läuft ab: Graph lehnt das bisherige Token ab, Erneuerung scheitert, bis man sich neu anmeldet */
+  state.expire = () => { state.expired = true; drive.badAuth = "Bearer testtoken" + (state.gen || ""); };
   await context.route("https://login.microsoftonline.com/**", loginMock(state));
   await context.route("https://graph.microsoft.com/**", r => drive.handle(r));
   await context.route("https://public.test.1drv.com/**", r => drive.handle(r));
@@ -161,14 +174,14 @@ export async function open({ browser, url, drive, mobile = true, anthropic, stor
   });
   // Tests laufen immer mit leerer Vorbelegung, damit der Einrichtungs-Bildschirm geprüft wird.
   await context.route("**/config.js", route => route.fulfill({ status: 200, contentType: "text/javascript", body: `export default { clientId: "", allowedAccounts: ${JSON.stringify(allowedAccounts)} };` }));
-  await context.addInitScript(s => { if (!sessionStorage.getItem("seeded")) { for (const [k, v] of Object.entries(s)) localStorage.setItem("da_" + k, JSON.stringify(v)); sessionStorage.setItem("seeded", "1"); } }, storage);
+  await context.addInitScript(s => { try { if (!sessionStorage.getItem("seeded")) { for (const [k, v] of Object.entries(s)) localStorage.setItem("da_" + k, JSON.stringify(v)); sessionStorage.setItem("seeded", "1"); } } catch { /* fremder Rahmen (Anmeldeseite) */ } }, storage);
   const page = await context.newPage();
   page.on("pageerror", e => state.errors.push(String(e)));
   page.on("console", m => { if (m.type() === "error" && !/Failed to load resource/.test(m.text())) state.errors.push(m.text()); if (process.env.DEBUG_PAGE) console.log("[page]", m.type(), m.text()); });
   await page.goto(url);
   return { context, page, state };
 }
-export async function shot(page, name) { await mkdir(SHOTS, { recursive: true }); await page.screenshot({ path: join(SHOTS, name + ".png") }); }
+export async function shot(page, name) { await mkdir(SHOTS, { recursive: true }); await page.screenshot({ path: join(SHOTS, name + ".png"), scale: process.env.SHOT_SCALE === "css" ? "css" : "device" }); }
 
 export async function setupAndLogin(page) {
   await page.getByLabel("Client-ID", { exact: true }).fill(CLIENT_ID);

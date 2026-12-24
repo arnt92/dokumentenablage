@@ -7,7 +7,7 @@ import * as filing from "./filing.js";
 import * as store from "./store.js";
 import * as auth from "./auth.js";
 import { ls, clientId } from "./settings.js";
-import { restore, unpersist } from "./stack.js";
+import { restore, unpersist, onSaveState, unsaved, saveText } from "./stack.js";
 
 const refreshView = () => { if (["home", "settings", "rules"].includes(S.screen) && document.activeElement?.tagName !== "INPUT") render(); };
 
@@ -87,23 +87,45 @@ async function initWorker() {
   } catch (e) { console.warn("Service Worker", e); }
 }
 
+/* Nach der Anmeldung per Weiterleitung: zurück zur Zusammenfassung, dort direkt „Nochmal“ */
+function resumeAfterLogin() {
+  let r = null;
+  try { r = JSON.parse(sessionStorage.getItem("da_resume") || "null"); sessionStorage.removeItem("da_resume"); } catch {}
+  if (!r || r.screen !== "summary" || !auth.signedIn()) return;
+  const ids = (r.ids || []).filter(id => S.docs.some(d => d.id === id));
+  if (!ids.length || S.screen !== "home") return;
+  S.sumIds = ids; go("summary");
+}
+/* Stapel konnte nicht auf dem Gerät gespeichert werden: deutlich warnen */
+function initSaveWarning() {
+  onSaveState((ok, err) => {
+    const shown = ["home", "doc"].includes(S.screen);   // dort steht die Warnung oben als Banner
+    if (!ok && !shown) toast(saveText(err), null, 8000);
+    if (shown && !document.querySelector(".overlay")) render();
+  });
+  addEventListener("beforeunload", e => { if (unsaved.size) { e.preventDefault(); e.returnValue = ""; } });
+}
+
 (async function boot() {
   /* Antwortseite der Anmeldung im Popup oder im versteckten Rahmen: MSAL im Hauptfenster liest die Adresse aus. */
   if (/[#&](code|error)=/.test(location.hash) && (window.parent !== window || window.name.startsWith("msal.") || (window.opener && window.opener !== window))) return;
   initWorker();
   initInput();
+  initSaveWarning();
+  addEventListener("da-auth", refreshView);
   S.recent = ls.get("recent", []);
   store.loadLocalRegeln();
   await store.loadLocalIndex();
   S.docs = await restore();
-  S.docs.filter(d => ["done", "stay", "dup"].includes(d.status)).forEach(d => { unpersist(d); });   // schon erledigt
-  S.docs = S.docs.filter(d => !["done", "stay", "dup"].includes(d.status));
+  S.docs.filter(d => filing.FINISHED.includes(d.status)).forEach(d => { unpersist(d); });   // schon erledigt
+  S.docs = S.docs.filter(d => !filing.FINISHED.includes(d.status));
   S.screen = !clientId() && !ls.get("setupSeen") ? "setup" : "home";
   render();
   try { navigator.storage?.persist?.(); } catch {}
   if (clientId()) {
     try { await auth.initAuth(clientId()); }
     catch (e) { S.authError = e && e.code === "forbidden" ? e.message : "Anmeldung nicht geklappt: " + String(e.errorCode || e.message || e).slice(0, 120); }
+    resumeAfterLogin();
     if (S.screen === "home") render();
   }
   syncAll();

@@ -1,6 +1,6 @@
 /* Regel-Engine: erkennt Absender, Dokumentart, Datum und Zielordner aus dem Text eines Dokuments.
    Kommt ohne KI, ohne DOM und ohne Netz aus. Format von regeln.json: docs/regeln.md */
-import { isoDate, today, shortFirm, namePart } from "./names.js";
+import { isoDate, today, shortFirm, namePart, cleanFolder } from "./names.js";
 
 export const EINGANG = "_Eingang";
 
@@ -205,6 +205,26 @@ export function matchHints(regeln, text, lines) {
   const all = norm(toLines(text, lines).map(l => l.t).join("\n"));
   return (regeln.ordnerHinweise || []).map(h => ({ ordner: h.ordner, score: (h.stichworte || []).filter(w => hasWord(all, w)).length }))
     .filter(h => h.score).sort((a, b) => b.score - a.score);
+}
+
+/* Zielordner, wenn der Absender von Hand geändert wird. Vorrang: von Hand gewählter Ordner (bleibt) > Regel des Absenders >
+   gewählter oder gleichnamiger Absenderordner im selben Bereich > neuer Unterordner im selben Bereich (wird beim Ablegen
+   wie jeder neue Ordner erst nachgefragt). Liefert den neuen Pfad oder null (Pfad bleibt). */
+export function senderFolder(regeln, { absender, vorher = "", pfad = [], pfadManuell = false, itemPath = "", paths = [] }) {
+  if (pfadManuell || !absender) return null;
+  const rule = findSender(regeln, absender);
+  if (rule?.ordner) return rule.ordner.split("/");
+  if (itemPath) return itemPath.split("/");
+  const bereich = pfad[0], name = cleanFolder(absender), want = fold(name);
+  if (!bereich || bereich === EINGANG || !want) return null;
+  const same = paths.map(p => p.split("/")).filter(s => s[0] === bereich && s.length > 1 && fold(s[s.length - 1]) === want).sort((a, b) => a.length - b.length)[0];
+  if (same) return same;
+  if (fold(cleanFolder(vorher)) === want) return null;
+  if (pfad.length === 1) return [bereich, name];
+  /* Gehörte der bisherige Ordner einem (anderen) Absender? Dann neuer Absenderordner an derselben Stelle. */
+  const cur = pfad.join("/"), leaf = fold(pfad[pfad.length - 1]);
+  const senderDir = (regeln.absender || []).some(r => r.ordner === cur) || (vorher && leaf === fold(cleanFolder(vorher)));
+  return senderDir ? [...pfad.slice(0, -1), name] : null;
 }
 
 /* ---------- Firmenname, Domain, Nummern ---------- */

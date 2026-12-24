@@ -144,11 +144,12 @@ export async function upload(parentId, wanted, blob, { onRetry } = {}) {
   }
   throw new GraphError(409, "nameAlreadyExists", "Kein freier Dateiname.");
 }
-export async function move(id, parentId, wanted) {
+/* Verschieben und umbenennen. Mit eTag nur, wenn die Datei seither unverändert ist (sonst 412). */
+export async function move(id, parentId, wanted, eTag) {
   for (let n = 1; n <= 30; n++) {
     const name = numbered(wanted, n);
     try {
-      return await withRetry(() => call(`/me/drive/items/${encodeURIComponent(id)}?@microsoft.graph.conflictBehavior=fail`, { method: "PATCH", json: { parentReference: { id: parentId }, name } }));
+      return await withRetry(() => call(`/me/drive/items/${encodeURIComponent(id)}?@microsoft.graph.conflictBehavior=fail`, { method: "PATCH", headers: eTag ? { "If-Match": eTag } : {}, json: { parentReference: { id: parentId }, name } }));
     } catch (e) { if (!isConflict(e)) throw e; }
   }
   throw new GraphError(409, "nameAlreadyExists", "Kein freier Dateiname.");

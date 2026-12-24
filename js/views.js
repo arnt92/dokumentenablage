@@ -6,9 +6,9 @@ import * as store from "./store.js";
 import * as fi from "./fileindex.js";
 import * as auth from "./auth.js";
 import { ls, clientId, rootPath, apiKey, aiEnabled, costThisMonth } from "./settings.js";
-import { allArten, findFirm, ruleId, fold, FEATURE_LABEL, normalizeRegeln } from "./rules.js";
+import { allArten, findFirm, ruleId, fold, FEATURE_LABEL, normalizeRegeln, senderFolder } from "./rules.js";
 import { cleanName, cleanFolder, safeName, shortFirm } from "./names.js";
-import { persist } from "./stack.js";
+import { persist, unsaved, saveError } from "./stack.js";
 
 const gear = () => h("button", { class: "iconbtn", "aria-label": "Einstellungen", onclick: () => go("settings") }, svg(I.gear, 26));
 const webLink = d => d.webUrl && d.webUrl.startsWith("https://") ? d.webUrl : "";
@@ -22,8 +22,13 @@ const camInput = (cls, label, icon, target, back, replace = null) => h("label", 
 const retakeInput = () => h("label", { class: "btn sec", role: "button" }, svg(I.cam, 22), "Neu aufnehmen",
   h("input", { type: "file", accept: "image/*", capture: "environment", "data-retake": "1", onchange: e => { const f = e.target.files?.[0]; e.target.value = ""; if (f) intake.retake(f); } }));
 
+/* Stapel nicht auf dem Gerät gesichert: deutlich, mit Knopf zum erneuten Sichern */
+const saveBanner = () => unsaved.size ? h("div", { class: "banner bad", role: "alert" }, h("span", {}, saveError()),
+  h("button", { onclick: () => { S.docs.filter(d => unsaved.has(d.id)).forEach(d => persist(d)); } }, "Nochmal sichern")) : null;
 const banners = () => [
-  clientId() && !auth.signedIn() ? h("div", { class: "banner" }, h("span", {}, "Nicht bei Microsoft angemeldet."), h("button", { onclick: filing.doLogin }, "Anmelden")) : null,
+  saveBanner(),
+  auth.expired() ? h("div", { class: "banner" }, h("span", {}, "Anmeldung abgelaufen."), h("button", { onclick: filing.doLogin }, "Neu anmelden")) : null,
+  clientId() && !auth.signedIn() && !auth.expired() ? h("div", { class: "banner" }, h("span", {}, "Nicht bei Microsoft angemeldet."), h("button", { onclick: filing.doLogin }, "Anmelden")) : null,
   !clientId() ? h("div", { class: "banner" }, h("span", {}, "OneDrive ist noch nicht eingerichtet."), h("button", { onclick: () => go("setup") }, "Einrichten")) : null,
   S.authError ? h("div", { class: "note" }, S.authError) : null,
   !navigator.onLine ? h("div", { class: "note" }, "Ohne Netz: Du kannst weiter Fotos in den Stapel aufnehmen und später ablegen.") : null,
@@ -86,7 +91,7 @@ const eingangBtn = cls => {
     marked ? h("div", { class: "muted small hint" }, `${marked} davon vermutlich schon abgelegt`) : null,
     E.skip ? h("div", { class: "muted small hint" }, `${pl(E.skip, "weitere Datei", "weitere Dateien")} nicht unterstützt`) : null];
 };
-const signInBtn = () => clientId() && !auth.signedIn() ? h("button", { class: "btn sec", onclick: filing.doLogin }, "Bei Microsoft anmelden") : null;
+const signInBtn = () => clientId() && !auth.signedIn() ? h("button", { class: "btn sec", onclick: filing.doLogin }, auth.expired() ? "Neu anmelden" : "Bei Microsoft anmelden") : null;
 
 function vHome() {
   const docs = S.docs, n = docs.length, hasIn = !!S.eingang?.ok.length;
@@ -110,24 +115,50 @@ function vHome() {
       h("div", { class: "row2 only-mobile" }, camInput("sec", "Seite hinzufügen", I.plus, last.kind !== "scan" ? "new" : last.id, "home"), camInput("sec", "Neues Dokument", I.cam, "new", "home")),
       uploadInput("link"))];
 }
-const removeBtn = (d, p, i) => h("button", { class: "thumb", "aria-label": `Seite ${i + 1} entfernen`, onclick: () => {
-    const [rm] = d.pages.splice(i, 1);
-    if (!d.pages.length) { URL.revokeObjectURL(rm.url); intake.dropDoc(d); toast("Dokument entfernt"); go("home"); return; }
-    intake.invalidate(d); persist(d);
-    toast("Seite entfernt", () => { d.pages.splice(i, 0, rm); intake.invalidate(d); persist(d); render(); }); render();
-  } }, h("img", { src: p.url, alt: "" }), h("span", { class: "x" }, svg(I.x, 16)), h("span", { class: "n" }, i + 1));
-/* Fotos: Antippen entfernt die Seite, „Neu“ darunter ersetzt sie durch ein neues Foto */
+/* Seite entfernen (nur aus der Großansicht). Rückgängig bleibt 12 s stehen. Die letzte Seite wird erst nach Rückfrage entfernt. */
+async function removePage(d, i) {
+  if (d.pages.length === 1) {
+    if (await sheet({ title: `Dokument ${S.docs.indexOf(d) + 1} löschen?`, text: "Es ist die einzige Seite. Das Dokument wird aus dem Stapel gelöscht. In OneDrive wird nichts gelöscht.", ok: "Löschen" }) !== "ok") return;
+    intake.dropDoc(d); toast("Dokument entfernt"); go("home"); return;
+  }
+  const [rm] = d.pages.splice(i, 1);
+  intake.invalidate(d); persist(d);
+  let undone = false;
+  toast(`Seite ${i + 1} entfernt`, () => { undone = true; d.pages.splice(Math.min(i, d.pages.length), 0, rm); intake.invalidate(d); persist(d); if (S.screen === "doc") render(); }, 12000);
+  setTimeout(() => { if (!undone) URL.revokeObjectURL(rm.url); }, 13000);
+  S.di = S.docs.indexOf(d); go("doc");
+}
+const repageInput = (d, i, cls, label) => h("label", { class: cls, role: "button", "aria-label": `Seite ${i + 1} neu aufnehmen` }, svg(I.cam, cls === "pgnew" ? 18 : 22), label,
+  h("input", { type: "file", accept: "image/*", capture: "environment", "data-repage": String(i), onchange: e => { const f = e.target.files?.[0]; e.target.value = ""; if (f) intake.takePhoto(f, d.id, "doc", i); } }));
+const rotateBtn = (d, i, cls, label) => h("button", { class: cls, type: "button", "aria-label": `Seite ${i + 1} drehen`, onclick: async e => {
+  const b = e.currentTarget; if (b.disabled) return; b.disabled = true;
+  try { await intake.rotatePage(d, i); } catch { toast("Die Seite konnte nicht gedreht werden."); }
+  render();
+} }, svg(I.rot, cls === "pgrot" ? 20 : 22), label);
+/* Fotos: Antippen zeigt die Seite groß (dort Drehen und Entfernen), „Neu“ ersetzt sie durch ein neues Foto */
 const pageGrid = d => h("div", { class: "thumbs" }, d.pages.map((p, i) => d.kind !== "scan"
   ? h("div", { class: "thumb" }, h("img", { src: p.url, alt: "" }), h("span", { class: "n" }, i + 1))
-  : h("div", { class: "pgcell" }, removeBtn(d, p, i),
-    h("label", { class: "pgnew", role: "button", "aria-label": `Seite ${i + 1} neu aufnehmen` }, svg(I.cam, 16), "Neu",
-      h("input", { type: "file", accept: "image/*", capture: "environment", "data-repage": String(i), onchange: e => { const f = e.target.files?.[0]; e.target.value = ""; if (f) intake.takePhoto(f, d.id, "doc", i); } })))));
+  : h("div", { class: "pgcell" },
+    h("button", { class: "thumb", type: "button", "aria-label": `Seite ${i + 1} groß zeigen`, onclick: () => { S.pg = { id: d.id, i }; go("page"); } }, h("img", { src: p.url, alt: "" }), h("span", { class: "n" }, i + 1)),
+    h("div", { class: "pgacts" }, repageInput(d, i, "pgnew", "Neu"), rotateBtn(d, i, "pgrot", null)))));
 function vDoc() {
   const d = S.docs[S.di]; if (!d) { S.screen = "home"; return vHome(); }
-  return [topbar("", backBtn("home", "Stapel")),
-    h("div", { class: "body" }, h("h2", { style: "margin:0" }, `Dokument ${S.di + 1} · ${pl(pageCount(d), "Seite", "Seiten")}`), pageGrid(d), h("div", { class: "muted small hint" }, d.kind === "eingang" ? `Datei „${d.origName}“ aus dem Eingang. Sie wird nur verschoben und umbenannt, nicht neu hochgeladen.` : d.kind === "pdf" ? `PDF-Datei „${d.origName}“, ${pl(d.numPages || d.pages.length, "Seite", "Seiten")}. Sie wird unverändert abgelegt, nur umbenannt.` : "Antippen entfernt eine Seite. „Neu“ ersetzt sie durch ein neues Foto.")),
+  return [topbar("", backBtn("home", "Stapel")), banners().slice(0, 1),
+    h("div", { class: "body" }, h("h2", { style: "margin:0" }, `Dokument ${S.di + 1} · ${pl(pageCount(d), "Seite", "Seiten")}`), pageGrid(d), h("div", { class: "muted small hint" }, d.kind === "eingang" ? `Datei „${d.origName}“ aus dem Eingang. Sie wird nur verschoben und umbenannt, nicht neu hochgeladen.` : d.kind === "pdf" ? `PDF-Datei „${d.origName}“, ${pl(d.numPages || d.pages.length, "Seite", "Seiten")}. Sie wird unverändert abgelegt, nur umbenannt.` : "Antippen zeigt eine Seite groß. Dort kannst du sie drehen oder entfernen. „Neu“ ersetzt sie durch ein neues Foto.")),
     h("div", { class: "foot" }, d.kind !== "scan" ? null : camInput("", "Seite hinzufügen", I.plus, d.id, "doc"),
       h("button", { class: "link", style: "color:var(--bad)", onclick: async () => { const eg = d.kind === "eingang", a = await sheet({ title: eg ? "Aus dem Stapel entfernen?" : `Dokument ${S.di + 1} löschen?`, text: eg ? "Die Datei bleibt im Eingang." : "Nur aus dem Stapel. In OneDrive wird nichts gelöscht.", ok: eg ? "Entfernen" : "Löschen" }); if (a) { intake.dropDoc(d); go("home"); } } }, d.kind === "eingang" ? "Aus dem Stapel entfernen" : "Dokument löschen"))];
+}
+/* Großansicht einer Seite: Drehen, neu aufnehmen, entfernen */
+function vPage() {
+  const d = S.docs.find(x => x.id === S.pg?.id), i = S.pg?.i, p = d?.pages[i];
+  if (!p) { S.screen = d ? "doc" : "home"; return d ? vDoc() : vHome(); }
+  const n = S.docs.indexOf(d) + 1;
+  return [topbar("", backBtn(() => { S.di = n - 1; go("doc"); }, `Dokument ${n}`)),
+    h("div", { class: "body" }, h("h2", { style: "margin:0" }, `Seite ${i + 1} von ${d.pages.length}`),
+      h("div", { class: "preview big" }, h("img", { src: p.url, alt: `Seite ${i + 1}` }))),
+    h("div", { class: "foot" }, rotateBtn(d, i, "btn sec", "Drehen"),
+      h("div", { class: "row2" }, repageInput(d, i, "btn sec", "Neu aufnehmen"),
+        h("button", { class: "btn sec danger", onclick: () => removePage(d, i) }, svg(I.trash, 22), "Seite entfernen")))];
 }
 
 /* ---------- Warten ---------- */
@@ -178,10 +209,10 @@ function pickSender(d) {
     title: "Absender", placeholder: "Suchen oder neu eingeben", items: known, allowNew: true,
     suggest: firm && !seen.has(fold(firm)) ? firm : "",
     onPick: (value, item) => {
-      R.absender = value;
-      const rule = store.data.regeln.absender.find(r => r.id === ruleId(value));
-      const folder = rule?.ordner || item?.path;
-      if (folder) { R.pfad = folder.split("/"); R.low = false; R.reason = ""; }
+      const vorher = R.absender; R.absender = value;
+      /* Ordner passend zum neuen Absender; ein von Hand gewählter Ordner bleibt */
+      const neu = senderFolder(store.data.regeln, { absender: value, vorher, pfad: R.pfad, pfadManuell: R.pfadManual, itemPath: item?.path, paths: store.folderPathsNoInbox() });
+      if (neu) { R.pfad = intake.fitPath(neu.join("/")) || neu; R.low = false; R.reason = ""; }
       R.off = []; changed(d);
     }
   });
@@ -241,7 +272,7 @@ function vReview() {
         R.low && !R.ok ? h("div", { class: "note" }, (R.reason || "Ich bin mir nicht sicher.") + " Bitte Ordner und Absender prüfen.") : null,
         h("div", {}, h("div", { class: "label" }, "Ablegen in"), crumb(R.pfad, isNewPath(R.pfad))),
         R.alts.length ? h("div", {}, h("div", { class: "label" }, "Oder lieber hier?"), h("div", { class: "chips" },
-          R.alts.map(a => h("button", { class: "chip", onclick: () => { R.pfad = a.split("/"); R.ok = true; S.editName = false; persist(d); render(); } }, a.replace(/\//g, "  ›  "))))) : null,
+          R.alts.map(a => h("button", { class: "chip", onclick: () => { R.pfad = a.split("/"); R.ok = true; R.pfadManual = true; S.editName = false; persist(d); render(); } }, a.replace(/\//g, "  ›  "))))) : null,
         h("button", { class: "link", onclick: () => { S.browse = []; go("browse"); } }, "Anderer Ordner …"),
         h("div", { class: "fields" },
           field("Absender", R.absender, () => pickSender(d)),
@@ -261,7 +292,7 @@ function vBrowse() {
   let level = tree;
   for (const n of S.browse) level = level.find(x => x.n === n)?.k || [];
   const here = S.browse;
-  const pick = segs => { d.res.pfad = segs; d.res.ok = true; d.res.reason = ""; d.res.low = false; d.res.off = []; persist(d); go("review"); };
+  const pick = segs => { d.res.pfad = segs; d.res.ok = true; d.res.pfadManual = true; d.res.reason = ""; d.res.low = false; d.res.off = []; persist(d); go("review"); };
   const results = h("div", { class: "list" }), browseBox = h("div", { class: "col" });
   const search = h("input", { class: "field", type: "search", placeholder: "Ordner suchen", "aria-label": "Ordner suchen", autocorrect: "off", oninput: () => {
     const q = fold(search.value);
@@ -292,13 +323,13 @@ const ICON = {
   bad: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>'
 };
 function vSummary() {
-  const docs = S.docs.filter(d => S.sumIds.includes(d.id)), fails = docs.filter(d => d.status === "fail"), stays = docs.filter(d => d.status === "stay").length;
+  const docs = S.docs.filter(d => S.sumIds.includes(d.id)), fails = docs.filter(d => d.status === "fail"), stays = docs.filter(d => d.status === "stay" || d.status === "gone").length;
   const skipped = docs.filter(d => d.status === "dup" && d.doneInfo.skipped).length, open = fails.length + stays + skipped;
   const rows = docs.map(d => {
-    const I2 = d.doneInfo, kept = d.status === "stay" || !!(d.status === "dup" && I2.skipped), good = !kept && (d.status === "done" || d.status === "dup");
-    const title = d.status === "dup" ? I2.note : d.status === "stay" ? "Bleibt im Eingang" : d.status === "done" ? I2.pfad.join("  ›  ") : d.res.pfad.join("  ›  ");
+    const I2 = d.doneInfo, kept = d.status === "stay" || d.status === "gone" || !!(d.status === "dup" && I2.skipped), good = !kept && (d.status === "done" || d.status === "dup");
+    const title = d.status === "dup" ? I2.note : d.status === "stay" ? "Bleibt im Eingang" : d.status === "gone" ? "Nicht mehr im Eingang" : d.status === "done" ? I2.pfad.join("  ›  ") : d.res.pfad.join("  ›  ");
     const sub = d.status === "dup" ? [I2.pfad.join("  ›  ") + "  ›  ", webLink(I2) ? h("a", { href: webLink(I2), target: "_blank", rel: "noopener", style: "color:var(--accent)" }, I2.name) : I2.name]
-      : d.status === "done" ? I2.name : d.status === "stay" ? d.origName : d.res.name;
+      : d.status === "done" ? I2.name : d.status === "stay" || d.status === "gone" ? d.origName : d.res.name;
     return h("div", { class: "sumrow" },
       h("span", { class: good ? "ico ok" : kept ? "ico" : "ico bad", html: good ? ICON.ok : kept ? ICON.stay : ICON.bad }),
       h("div", { style: "flex:1;min-width:0" }, h("div", { style: "font-weight:650;word-break:break-word" }, title),
@@ -306,8 +337,10 @@ function vSummary() {
         d.status === "done" && I2.note ? h("div", { class: "small muted" }, I2.note) : null,
         d.status === "done" && I2.gemerkt?.length ? h("div", { class: "small muted" }, "Gemerkt: " + I2.gemerkt.join(", ")) : null,
         d.status === "fail" ? h("div", {}, h("div", { class: "small errbox" }, d.err || "Nicht abgelegt."), d.errRaw ? h("details", { class: "small muted" }, h("summary", {}, "Details"), h("pre", { class: "pre" }, d.errRaw)) : null)
-          : d.status === "stay" ? h("div", { class: "small muted" }, I2?.note || "Zu unsicher. Die Datei wurde nicht verschoben.") : null),
-      d.status === "fail" ? h("button", { class: "link", onclick: () => d.needsLogin && !auth.signedIn() ? filing.doLogin() : filing.putDocs([d]) }, d.needsLogin && !auth.signedIn() ? "Anmelden" : "Nochmal") : null);
+          : d.status === "stay" || d.status === "gone" ? h("div", { class: "small muted" }, I2?.note || "Zu unsicher. Die Datei wurde nicht verschoben.") : null),
+      d.status === "fail" ? (d.needsLogin && !auth.signedIn()
+        ? h("button", { class: "link", onclick: filing.doLogin }, auth.expired() ? "Neu anmelden" : "Anmelden")
+        : h("button", { class: "link", onclick: () => filing.putDocs([d]) }, "Nochmal")) : null);
   });
   return [h("div", { class: "top" }),
     h("div", { class: "body" }, h("h2", { style: "margin:0;font-size:26px" }, open ? (open === docs.length && docs.length === 1 ? "Nicht abgelegt" : (docs.length - open) + " von " + docs.length + " abgelegt") : docs.length > 1 ? "Alle abgelegt" : "Abgelegt"),
@@ -327,8 +360,9 @@ function vSettings() {
   return [topbar("Einstellungen", backBtn("home", "Fertig")),
     h("div", { class: "body form" },
       section("Microsoft-Konto",
-        h("div", { class: "muted" }, auth.signedIn() ? "Angemeldet: " + auth.accountName() : "Nicht angemeldet."),
-        auth.signedIn() ? h("button", { class: "btn sec", onclick: async () => { await auth.logout(); S.eingang = null; render(); } }, "Abmelden") : h("button", { class: "btn sec", disabled: !clientId(), onclick: filing.doLogin }, "Bei Microsoft anmelden"),
+        h("div", { class: auth.expired() ? "note" : "muted" }, auth.signedIn() ? "Angemeldet: " + auth.accountName() : auth.expired() ? "Anmeldung abgelaufen: " + auth.accountName() : "Nicht angemeldet."),
+        auth.expired() ? h("button", { class: "btn sec", onclick: filing.doLogin }, "Neu anmelden") : null,
+        auth.signedIn() || auth.expired() ? h("button", { class: auth.expired() ? "link" : "btn sec", onclick: async () => { await auth.logout(); S.eingang = null; render(); } }, "Abmelden") : h("button", { class: "btn sec", disabled: !clientId(), onclick: filing.doLogin }, "Bei Microsoft anmelden"),
         h("button", { class: "link", onclick: () => go("setup") }, "Client-ID ändern")),
       section("Ordner",
         h("button", { class: "name", onclick: async () => {
@@ -444,10 +478,11 @@ function vCrop() {
   return [topbar("", backBtn(() => intake.closeCrop(), "Verwerfen")),
     h("div", { class: "body" }, h("div", { class: "cropdest" }, intake.cropTarget(C)), h("div", { class: "desc", style: "text-align:center" }, "Ziehe die vier Punkte an die Ecken des Dokuments."), hint, wrap, diagEl),
     h("div", { class: "foot" }, h("button", { class: "btn", onclick: () => intake.applyCrop(false) }, "Übernehmen"),
-      h("div", { class: "row2" }, C.fromQueue ? null : retakeInput(), h("button", { class: "btn sec", onclick: () => intake.applyCrop(true) }, "Ganzes Foto")))];
+      h("div", { class: "row2" }, h("button", { class: "btn sec", "aria-label": "Drehen, 90 Grad im Uhrzeigersinn", onclick: e => { e.currentTarget.disabled = true; intake.rotateCrop(); } }, svg(I.rot, 22), "Drehen"),
+        C.fromQueue ? null : retakeInput(), h("button", { class: "btn sec", onclick: () => intake.applyCrop(true) }, "Ganzes Foto")))];
 }
 
-Object.assign(views, { setup: vSetup, home: vHome, doc: vDoc, busy: vBusy, analyze: vAnalyze, overview: vOverview, review: vReview, pick: vPick, browse: vBrowse, upload: vUpload, summary: vSummary, error: vError, settings: vSettings, rules: vRules, rule: vRule, crop: vCrop });
+Object.assign(views, { setup: vSetup, home: vHome, doc: vDoc, page: vPage, busy: vBusy, analyze: vAnalyze, overview: vOverview, review: vReview, pick: vPick, browse: vBrowse, upload: vUpload, summary: vSummary, error: vError, settings: vSettings, rules: vRules, rule: vRule, crop: vCrop });
 
 export function goBack() {
   switch (S.screen) {
@@ -456,6 +491,7 @@ export function goBack() {
     case "pick": go(S.pick.back); break;
     case "rule": go("rules"); break;
     case "rules": go("settings"); break;
+    case "page": go("doc"); break;
     case "doc": case "settings": case "overview": go("home"); break;
     case "crop": intake.closeCrop(); break;
   }
