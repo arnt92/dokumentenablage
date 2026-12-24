@@ -370,3 +370,77 @@ test("Neu aufnehmen: im Zuschnitt und für eine einzelne Seite", T, async () => 
   assert.deepEqual(state.errors, []);
   await context.close();
 });
+
+test("Zwei Seiten: Stapelbild, Meldungen, Zuschnittziel, Seitenleiste in der Prüfansicht, PDF mit zwei Seiten", T, async () => {
+  const drive = sampleDrive();
+  const { context, page, state } = await start({ drive });
+  await setupAndLogin(page);
+  const seite1 = jpg("1.jpg", await letterImage(page, LETTER, { photo: true }));
+  const seite2 = jpg("2.jpg", await letterImage(page, [["Seite 2 der Rechnung", 90, 200, 60], ["Einzelaufstellung Verbrauch", 90, 320]], { photo: true }));
+  const uebernehmen = page.getByRole("button", { name: "Übernehmen" });
+  const note = text => page.getByRole("status").filter({ hasText: text }).waitFor();
+  const dest = () => page.locator(".cropdest").innerText();
+
+  await page.locator("input[data-cam]").first().setInputFiles(seite1);
+  await uebernehmen.waitFor();
+  assert.equal(await dest(), "Neues Dokument");
+  await uebernehmen.click();
+  await note("Dokument 1 angelegt");
+  assert.equal(await page.locator(".dstack").count(), 0, "eine Seite: kein Stapelbild");
+
+  await page.locator("label:has-text('Seite hinzufügen') input").setInputFiles(seite2);
+  await uebernehmen.waitFor();
+  assert.equal(await dest(), "Seite 2 von Dokument 1");
+  await shot(page, "15-zuschnitt-seite2");
+  await uebernehmen.click();
+  await note("Seite 2 zu Dokument 1 hinzugefügt");
+  assert.equal(await page.locator(".dstack").count(), 1);
+  assert.equal(await page.locator(".dstack .leaf").count(), 1, "ein Blatt dahinter");
+  assert.equal(await page.locator(".dstack .pcount").innerText(), "2");
+  assert.equal(await page.locator(".list b.pages").innerText(), "2 Seiten");
+
+  await page.locator("label:has-text('Neues Dokument') input").setInputFiles(seite1);
+  await uebernehmen.waitFor();
+  assert.equal(await dest(), "Neues Dokument");
+  await uebernehmen.click();
+  await note("Dokument 2 angelegt");
+  await shot(page, "16-stapel-zwei-seiten");
+  await page.locator(".list .item").nth(1).click();
+  await page.getByRole("heading", { name: "Dokument 2 · 1 Seite" }).waitFor();
+  await page.getByRole("button", { name: "Dokument löschen" }).click();
+  await page.getByRole("button", { name: "Löschen", exact: true }).click();
+
+  await page.locator(".list .item").first().click();
+  await page.getByRole("heading", { name: "Dokument 1 · 2 Seiten" }).waitFor();
+  await page.locator("input[data-repage='0']").setInputFiles(seite1);
+  await uebernehmen.waitFor();
+  assert.equal(await dest(), "Ersetzt Seite 1 von Dokument 1");
+  await page.getByRole("button", { name: "Verwerfen" }).click();
+  await page.getByRole("button", { name: "Stapel" }).click();
+
+  await page.getByRole("button", { name: "Weiter", exact: true }).click();
+  await page.getByRole("button", { name: "In OneDrive ablegen" }).waitFor({ timeout: 90000 });
+  await page.getByText("Dokument mit 2 Seiten – wird als eine PDF abgelegt").waitFor();
+  const minis = page.locator(".pstrip .pmini"), big = page.locator(".preview img");
+  assert.equal(await minis.count(), 2);
+  const srcs = await minis.locator("img").evaluateAll(l => l.map(i => i.src));
+  assert.equal(await big.getAttribute("src"), srcs[0]);
+  await minis.nth(1).click();
+  assert.equal(await big.getAttribute("src"), srcs[1]);
+  assert.equal(await big.getAttribute("alt"), "Seite 2");
+  assert.equal(await minis.nth(1).getAttribute("aria-current"), "true");
+  assert.equal(await minis.nth(0).getAttribute("aria-current"), null);
+  await shot(page, "17-pruefen-zwei-seiten");
+  await minis.nth(0).click();
+  assert.equal(await big.getAttribute("src"), srcs[0]);
+
+  await page.getByRole("button", { name: "In OneDrive ablegen" }).click();
+  await page.getByRole("button", { name: "Anlegen & ablegen" }).click();
+  await page.getByRole("heading", { name: "Abgelegt" }).waitFor({ timeout: 30000 });
+  const [file, ...rest] = drive.files("00_Dokumente_/06_Wohnen/Musterwerke/");
+  assert.equal(rest.length, 0, "genau eine Datei");
+  assert.match(drive.byPath(file).content.toString("latin1"), /\/Type \/Pages [^>]*\/Count 2 >>/);
+  /* Tesseract meldet winzige Bildreste als console.error */
+  assert.deepEqual(state.errors.filter(e => !/too small to scale|cannot be recognized/.test(e)), []);
+  await context.close();
+});

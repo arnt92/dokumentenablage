@@ -1,5 +1,5 @@
 /* Dokumente in den Stapel holen (Kamera, Dateien, _Eingang) und auswerten. */
-import { S, go, render, sheet, toast, sleep, pl } from "./ui.js";
+import { S, go, render, sheet, toast, notice, sleep, pl } from "./ui.js";
 import { loadImg, scaled, toBlob, detectQuad, warpQuad, enhance, polyArea, MAX_EDGE } from "./crop.js";
 import { renderPdf, pdfText } from "./pdfutil.js";
 import { recognize } from "./ocr.js";
@@ -50,20 +50,30 @@ async function assist(C) {
   C.assist = null;
   if (S.crop === C && S.screen === "crop" && C.refresh) C.refresh();
 }
+/* Wohin das Foto im Zuschnitt geht */
+export function cropTarget(C) {
+  const i = S.docs.findIndex(x => x.id === C.target), d = S.docs[i];
+  if (!d) return "Neues Dokument";
+  return C.replace != null && d.pages[C.replace] ? `Ersetzt Seite ${C.replace + 1} von Dokument ${i + 1}` : `Seite ${d.pages.length + 1} von Dokument ${i + 1}`;
+}
 export async function applyCrop(whole) {
-  const C = S.crop; if (C.ctl) C.ctl.abort(); go("busy", "Zuschnitt wird gemacht …"); await sleep(40);
+  const C = S.crop; let done = ""; if (C.ctl) C.ctl.abort(); go("busy", "Zuschnitt wird gemacht …"); await sleep(40);
   try {
     const out = whole ? C.canvas : warpQuad(C.canvas, C.quad);
     enhance(out);
     const p = await page(out);
     let d = S.docs.find(x => x.id === C.target);
-    if (!d) { d = newDoc({ kind: "scan", pages: [], origName: C.origName || "" }); S.docs.push(d); }
-    if (C.replace != null && d.pages[C.replace]) { const [old] = d.pages.splice(C.replace, 1, p); try { URL.revokeObjectURL(old.url); } catch {} }
+    const isNew = !d, replaced = !isNew && C.replace != null && !!d.pages[C.replace];
+    if (isNew) { d = newDoc({ kind: "scan", pages: [], origName: C.origName || "" }); S.docs.push(d); }
+    if (replaced) { const [old] = d.pages.splice(C.replace, 1, p); try { URL.revokeObjectURL(old.url); } catch {} }
     else d.pages.push(p);
     invalidate(d); persist(d);
     S.di = S.docs.indexOf(d);
+    const nr = S.di + 1;
+    done = isNew ? `Dokument ${nr} angelegt` : replaced ? `Seite ${C.replace + 1} von Dokument ${nr} ersetzt` : `Seite ${d.pages.length} zu Dokument ${nr} hinzugefügt`;
   } catch { toast("Das Foto konnte nicht verarbeitet werden."); }
   closeCrop(C);
+  if (done) notice(done);
 }
 /* Foto gefällt nicht: aktuelles verwerfen und direkt neu aufnehmen (gleiches Ziel, gleiche Seite) */
 export function retake(file) {

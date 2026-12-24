@@ -53,6 +53,31 @@ function vSetup() {
       h("button", { class: "link", onclick: () => { ls.set("setupSeen", true); go("home"); } }, "Später einrichten"))];
 }
 
+/* ---------- Mehrere Seiten sichtbar machen ---------- */
+const pageCount = d => d.numPages || d.pages.length;
+/* Vorschaubild; ab zwei Seiten als versetzter Stapel mit Seitenzahl */
+const docThumb = d => {
+  const n = pageCount(d), front = h("span", { class: "dthumb" }, h("img", { src: d.pages[0].url, alt: "" }));
+  if (n < 2) return front;
+  const sheetBehind = i => h("span", { class: "leaf l" + i }, d.pages[i] ? h("img", { src: d.pages[i].url, alt: "" }) : null);
+  return h("span", { class: "dstack" }, n > 2 ? sheetBehind(2) : null, sheetBehind(1), front, h("span", { class: "pcount", "aria-hidden": "true" }, String(n)));
+};
+const pageLabel = d => { const n = pageCount(d); return n > 1 ? h("b", { class: "pages" }, `${n} Seiten`) : "1 Seite"; };
+/* Prüfansicht: große Vorschau, ab zwei Seiten mit Hinweis und Seitenleiste */
+function pagePreview(d) {
+  const n = pageCount(d);
+  if (S.pv?.id !== d.id || !d.pages[S.pv.i]) S.pv = { id: d.id, i: 0 };
+  const big = h("img", { src: d.pages[S.pv.i].url, alt: `Seite ${S.pv.i + 1}` }), box = h("div", { class: "preview" }, big);
+  if (n < 2) return [box];
+  const minis = d.pages.map((p, i) => h("button", { class: "pmini", type: "button", "aria-label": `Seite ${i + 1} zeigen`, "aria-current": i === S.pv.i ? "true" : null, onclick: e => {
+    S.pv.i = i; big.src = p.url; big.alt = `Seite ${i + 1}`;
+    minis.forEach(m => m.removeAttribute("aria-current")); e.currentTarget.setAttribute("aria-current", "true");
+  } }, h("img", { src: p.url, alt: "" }), h("span", { class: "n" }, i + 1)));
+  const strip = h("div", { class: "pstrip", role: "group", "aria-label": "Seiten" }, minis, n > d.pages.length ? h("span", { class: "pmore" }, `+${n - d.pages.length} weitere`) : null);
+  requestAnimationFrame(() => { const m = minis[S.pv.i]; strip.scrollLeft = m.offsetLeft - (strip.clientWidth - m.offsetWidth) / 2; });
+  return [h("div", { class: "mphead" }, `Dokument mit ${n} Seiten – wird als eine PDF abgelegt`), box, strip];
+}
+
 /* ---------- Start und Stapel ---------- */
 const eingangBtn = cls => {
   const E = S.eingang; if (!E?.ok.length) return null;
@@ -74,8 +99,8 @@ function vHome() {
         signInBtn(), recent ? h("div", { style: "height:8px" }) : null, recent)];
   }
   const list = h("div", { class: "list" }, docs.map((d, i) => h("button", { class: "item", onclick: () => { S.di = i; go("doc"); } },
-    h("span", { class: "dthumb" }, h("img", { src: d.pages[0].url, alt: "" })),
-    h("span", { style: "flex:1" }, h("b", {}, `Dokument ${i + 1}`), h("div", { class: "muted small" }, (d.kind === "eingang" ? "Aus dem Eingang, " + (d.etype === "pdf" ? "PDF" : "Bild") : d.kind === "pdf" ? "PDF, " + pl(d.numPages || d.pages.length, "Seite", "Seiten") : pl(d.pages.length, "Seite", "Seiten")) + (d.status === "fail" ? ", nicht abgelegt" : ""))),
+    docThumb(d),
+    h("span", { style: "flex:1" }, h("b", {}, `Dokument ${i + 1}`), h("div", { class: "muted small" }, d.kind === "eingang" ? "Aus dem Eingang, " + (d.etype === "pdf" ? "PDF" : "Bild") + (pageCount(d) > 1 ? ", " : "") : d.kind === "pdf" ? "PDF, " : null, d.kind === "eingang" && pageCount(d) < 2 ? null : pageLabel(d), d.status === "fail" ? ", nicht abgelegt" : null)),
     svg(I.chev, 20))));
   const last = docs[n - 1];
   return [topbar("Stapel", null, gear()), banners(),
@@ -100,7 +125,7 @@ const pageGrid = d => h("div", { class: "thumbs" }, d.pages.map((p, i) => d.kind
 function vDoc() {
   const d = S.docs[S.di]; if (!d) { S.screen = "home"; return vHome(); }
   return [topbar("", backBtn("home", "Stapel")),
-    h("div", { class: "body" }, h("h2", { style: "margin:0" }, `Dokument ${S.di + 1}`), pageGrid(d), h("div", { class: "muted small hint" }, d.kind === "eingang" ? `Datei „${d.origName}“ aus dem Eingang. Sie wird nur verschoben und umbenannt, nicht neu hochgeladen.` : d.kind === "pdf" ? `PDF-Datei „${d.origName}“, ${pl(d.numPages || d.pages.length, "Seite", "Seiten")}. Sie wird unverändert abgelegt, nur umbenannt.` : "Antippen entfernt eine Seite. „Neu“ ersetzt sie durch ein neues Foto.")),
+    h("div", { class: "body" }, h("h2", { style: "margin:0" }, `Dokument ${S.di + 1} · ${pl(pageCount(d), "Seite", "Seiten")}`), pageGrid(d), h("div", { class: "muted small hint" }, d.kind === "eingang" ? `Datei „${d.origName}“ aus dem Eingang. Sie wird nur verschoben und umbenannt, nicht neu hochgeladen.` : d.kind === "pdf" ? `PDF-Datei „${d.origName}“, ${pl(d.numPages || d.pages.length, "Seite", "Seiten")}. Sie wird unverändert abgelegt, nur umbenannt.` : "Antippen entfernt eine Seite. „Neu“ ersetzt sie durch ein neues Foto.")),
     h("div", { class: "foot" }, d.kind !== "scan" ? null : camInput("", "Seite hinzufügen", I.plus, d.id, "doc"),
       h("button", { class: "link", style: "color:var(--bad)", onclick: async () => { const eg = d.kind === "eingang", a = await sheet({ title: eg ? "Aus dem Stapel entfernen?" : `Dokument ${S.di + 1} löschen?`, text: eg ? "Die Datei bleibt im Eingang." : "Nur aus dem Stapel. In OneDrive wird nichts gelöscht.", ok: eg ? "Entfernen" : "Löschen" }); if (a) { intake.dropDoc(d); go("home"); } } }, d.kind === "eingang" ? "Aus dem Stapel entfernen" : "Dokument löschen"))];
 }
@@ -125,9 +150,9 @@ function vOverview() {
     const R = d.res; if (!R) return null;
     const unsure = R.low && !R.ok;
     return h("button", { class: "item card", onclick: () => { S.ri = i; S.backTo = "overview"; S.editName = false; go("review"); } },
-      h("span", { class: "dthumb" }, h("img", { src: d.pages[0].url, alt: "" })),
+      docThumb(d),
       h("span", { style: "flex:1;min-width:0" },
-        h("div", { class: "small muted" }, `Dokument ${i + 1}`),
+        h("div", { class: "small muted" }, `Dokument ${i + 1}`, pageCount(d) > 1 ? [" · ", pageLabel(d)] : null),
         h("div", { style: "font-weight:650;word-break:break-word" }, R.pfad.join("  ›  ")),
         h("div", { class: "small muted", style: "word-break:break-word" }, R.name),
         h("div", { style: "margin-top:4px;display:flex;gap:6px" }, unsure ? h("span", { class: "badge" }, "UNSICHER") : h("span", { class: "badge ok" }, R.ok ? "GEPRÜFT" : "SICHER"), isNewPath(R.pfad) ? h("span", { class: "badge" }, "NEU") : null)),
@@ -209,7 +234,7 @@ function vReview() {
   const field = (k, v, onclick) => h("button", { class: "item", onclick, "aria-label": k + " ändern" }, h("span", { class: "k" }, k), h("span", { class: "v" }, v || "—"), svg(I.chev, 18));
   return [
     topbar("", backBtn(() => { S.editName = false; go(S.backTo || "home"); }, S.backTo === "overview" ? "Vorschläge" : "Stapel")),
-    h("div", { class: "cols" }, h("div", { class: "colL" }, h("div", { class: "preview" }, h("img", { src: d.pages[0].url, alt: "Erste Seite" }))), h("div", { class: "colR" },
+    h("div", { class: "cols" }, h("div", { class: "colL" }, pagePreview(d)), h("div", { class: "colR" },
       h("div", { class: "body" },
         R.aiNote ? h("div", { class: "note" }, R.aiNote) : null,
         d.src === "eingang" && ls.get("eingangMarks", {})[d.eid] ? h("div", { class: "note" }, "Schon einmal übersprungen: liegt vermutlich schon ab als " + ls.get("eingangMarks", {})[d.eid]) : null,
@@ -417,7 +442,7 @@ function vCrop() {
   C.refresh = () => { upd(); setDiag(); setHint(); };
   upd(); setDiag(); setHint();
   return [topbar("", backBtn(() => intake.closeCrop(), "Verwerfen")),
-    h("div", { class: "body" }, h("div", { class: "desc", style: "text-align:center" }, "Ziehe die vier Punkte an die Ecken des Dokuments."), hint, wrap, diagEl),
+    h("div", { class: "body" }, h("div", { class: "cropdest" }, intake.cropTarget(C)), h("div", { class: "desc", style: "text-align:center" }, "Ziehe die vier Punkte an die Ecken des Dokuments."), hint, wrap, diagEl),
     h("div", { class: "foot" }, h("button", { class: "btn", onclick: () => intake.applyCrop(false) }, "Übernehmen"),
       h("div", { class: "row2" }, C.fromQueue ? null : retakeInput(), h("button", { class: "btn sec", onclick: () => intake.applyCrop(true) }, "Ganzes Foto")))];
 }

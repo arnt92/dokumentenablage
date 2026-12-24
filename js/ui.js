@@ -1,7 +1,7 @@
 /* Zustand, Bildschirmwechsel und kleine Oberflächen-Helfer. */
 export const S = {
   screen: "home", docs: [], ri: 0, di: 0, backTo: "home", sumIds: [], batchLabel: "", recent: [],
-  crop: null, busyText: "", progress: null, err: null, editName: false, eingang: null, dupLimited: false,
+  crop: null, pv: null, busyText: "", progress: null, err: null, editName: false, eingang: null, dupLimited: false,
   browse: [], pick: null, rule: null, settingsBack: "home", authError: ""
 };
 export const views = {};
@@ -64,6 +64,12 @@ export function toast(text, undo) {
   document.querySelectorAll(".toast").forEach(t => t.remove());
   const t = h("div", { class: "toast", role: "status" }, h("span", {}, text), undo ? h("button", { onclick: () => { undo(); t.remove(); } }, "Rückgängig") : null);
   document.body.append(t); setTimeout(() => t.remove(), 4500);
+}
+/* Kurze Bestätigung oben, verdeckt keine Knöpfe */
+export function notice(text) {
+  document.querySelectorAll(".toast").forEach(t => t.remove());
+  const t = h("div", { class: "toast top-note", role: "status" }, h("span", {}, text));
+  document.body.append(t); setTimeout(() => t.remove(), 3000);
 }
 export const topbar = (title, left, right) => h("div", { class: "top" }, left || h("h1", {}, title), right || h("span"));
 export const backBtn = (to, label = "Zurück") => h("button", { class: "back", onclick: typeof to === "function" ? to : () => go(to) }, svg(I.back, 24), label);
