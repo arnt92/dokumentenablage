@@ -64,12 +64,14 @@ function makePdf(items) {
   obj(1, () => put("<< /Type /Catalog /Pages 2 0 R >>"));
   obj(2, () => put(`<< /Type /Pages /Kids [${kidsRef}] /Count ${n} >>`));
   items.forEach((it, k) => {
-    /* Jede Seite als A4 mit weißem Rand, Scan mittig: In jedem PDF-Betrachter sind die Blätter klar getrennt
-       und alle Seiten gleich groß. */
-    const land = it.w > it.h, pw = land ? 842 : 595, ph = land ? 595 : 842, M = 18, s = Math.min((pw - 2 * M) / it.w, (ph - 2 * M) / it.h);
-    const W = +(it.w * s).toFixed(2), H = +(it.h * s).toFixed(2), X = +((pw - W) / 2).toFixed(2), Y = +((ph - H) / 2).toFixed(2), pg = 3 + 3 * k;
+    /* Jede Seite als A4 ohne Rand. Weicht das Seitenverhältnis bis 10 % von A4 ab (normale Briefe),
+       wird das Bild auf A4 angepasst; sonst (z. B. Kassenbon) mittig eingepasst, Rest weiß. */
+    const land = it.w > it.h, pw = land ? 842 : 595, ph = land ? 595 : 842, pg = 3 + 3 * k;
+    const dev = Math.abs((it.w / it.h) / (pw / ph) - 1), s = Math.min(pw / it.w, ph / it.h);
+    const W = dev <= 0.1 ? pw : +(it.w * s).toFixed(2), H = dev <= 0.1 ? ph : +(it.h * s).toFixed(2);
+    const X = +((pw - W) / 2).toFixed(2), Y = +((ph - H) / 2).toFixed(2);
     obj(pg, () => put(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pw} ${ph}] /Resources << /XObject << /Im0 ${pg + 2} 0 R >> >> /Contents ${pg + 1} 0 R >>`));
-    const cs = `1 1 1 rg 0 0 ${pw} ${ph} re f q ${W} 0 0 ${H} ${X} ${Y} cm /Im0 Do Q 0.82 0.82 0.82 RG 0.5 w ${X} ${Y} ${W} ${H} re S`;
+    const cs = `1 1 1 rg 0 0 ${pw} ${ph} re f q ${W} 0 0 ${H} ${X} ${Y} cm /Im0 Do Q`;
     obj(pg + 1, () => put(`<< /Length ${cs.length} >>\nstream\n${cs}\nendstream`));
     obj(pg + 2, () => { put(`<< /Type /XObject /Subtype /Image /Width ${it.w} /Height ${it.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${it.bytes.length} >>\nstream\n`); put(it.bytes); put("\nendstream"); });
   });
